@@ -1,0 +1,35 @@
+{
+ "nom": "simulation_arriere_vraie",
+ "largeur": 2304,
+ "hauteur": 1296,
+ "K": [
+  [
+   1756.1851939312553,
+   0.0,
+   1151.5
+  ],
+  [
+   0.0,
+   1756.1851939312553,
+   647.5
+  ],
+  [
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "distorsion": [
+  -0.01,
+  0.0,
+  0.0,
+  0.0,
+  0.0
+ ],
+ "global_shutter": false,
+ "champs_deg": [
+  66.52712694313209,
+  40.50626451962088
+ ],
+ "note": "cam\u00e9ra fictive pour tester la calibration : focale x0.99, k1 = -0.01"
+}

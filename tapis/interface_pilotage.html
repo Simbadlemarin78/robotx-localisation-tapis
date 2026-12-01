@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot'X — pilotage</title>
+<style>
+  :root { --fond:#15171a; --carte:#1f2226; --texte:#e6e6e6; --gris:#9aa0a6; --rouge:#e5484d; --vert:#46a758; --jaune:#f5d90a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--fond); color:var(--texte); font-family: system-ui, sans-serif; }
+  main { display:flex; gap:12px; padding:12px; flex-wrap:wrap; }
+  #zone-carte { flex: 3 1 600px; min-width: 320px; }
+  #cote { flex: 1 1 280px; display:flex; flex-direction:column; gap:12px; }
+  canvas { width:100%; display:block; border-radius:8px; cursor:crosshair; touch-action:none; background:#000; }
+  .bloc { background:var(--carte); border-radius:8px; padding:12px; }
+  #stop { width:100%; padding:18px; font-size:22px; font-weight:600; color:white; background:var(--rouge); border:none; border-radius:8px; cursor:pointer; }
+  #stop:active { filter:brightness(0.85); }
+  button.second { width:100%; padding:10px; background:#2c3035; color:var(--texte); border:1px solid #3a3f45; border-radius:8px; cursor:pointer; }
+  .camera { width:100%; border-radius:8px; display:block; background:#000; }
+  .ligne { display:flex; justify-content:space-between; font-size:14px; padding:2px 0; }
+  .ligne span:first-child { color:var(--gris); }
+  #statut { font-size:16px; font-weight:600; }
+  .aide { font-size:13px; color:var(--gris); line-height:1.5; }
+  input[type=range] { width:100%; }
+</style>
+</head>
+<body>
+<main>
+  <div id="zone-carte">
+    <canvas id="carte" width="1500" height="1000"></canvas>
+    <p class="aide">Clic sur la carte : le robot y va en ligne droite (en avant, en crabe ou en diagonale, la base mecanum n'a pas besoin de se tourner d'abord) et choisit lui-même son cap d'arrivée (le plus proche de son cap actuel pour lequel au moins une caméra voit assez de tapis ; flèche verte pointillée). Clic glissé : il y va et s'oriente dans la direction du glissement. Le cercle blanc pointillé (simulation seulement) est la vraie position.</p>
+    <label class="aide"><input type="checkbox" id="fond-loc"> Montrer où les caméras se localisent (flèche = avant du robot ; verte : au moins une caméra se localise)</label>
+  </div>
+  <div id="cote">
+    <button id="stop">STOP</button>
+    <div class="bloc">
+      <div id="statut">…</div>
+      <div class="ligne"><span>Position estimée</span><span id="pose">–</span></div>
+      <div class="ligne"><span>Cible</span><span id="cible">–</span></div>
+      <div id="alerte" style="display:none; color:#f59e0b; font-size:14px; padding:4px 0">À ce cap, aucune caméra ne verra assez de tapis à l'arrivée : la position y sera tenue à l'estime.</div>
+      <div class="ligne"><span>Dernière image caméra</span><span id="age">–</span></div>
+      <div class="ligne"><span>Points reconnus</span><span id="inliers">–</span></div>
+      <div class="ligne" id="ligne-ecart" style="display:none"><span>Écart entre caméras</span><span id="ecart-cam">–</span></div>
+      <div class="ligne"><span>Poses / s · calcul</span><span id="hz">–</span></div>
+      <div class="ligne"><span>Heure des images</span><span id="horodatage">–</span></div>
+      <div class="ligne"><span>Incertitude de la pose</span><span id="incertitude">–</span></div>
+      <div class="ligne" id="ligne-vraie" style="display:none"><span>Écart à la vraie position</span><span id="ecart">–</span></div>
+    </div>
+    <div class="bloc">
+      <div class="ligne"><span>Vitesse max</span><span id="vmax-val">–</span></div>
+      <input type="range" id="vmax" min="50" max="600" step="25">
+    </div>
+    <div id="cameras" style="display:flex; flex-direction:column; gap:8px"></div>
+    <button class="second" id="couper">Couper les moteurs (roues libres)</button>
+  </div>
+</main>
+<script>
+const W = 3000, H = 2000;
+const canvas = document.getElementById('carte');
+const ctx = canvas.getContext('2d');
+const K = canvas.width / W;                       // pixels du canvas par mm
+const fond = new Image(); fond.src = '/carte.png';
+const fondLoc = new Image(); fondLoc.src = '/localisabilite.png';
+const caseLoc = document.getElementById('fond-loc');
+let etat = null, depart = null, glisse = null;
+
+const vers = (x, y) => [x * K, (H - y) * K];      // table (mm, y vers le haut) -> canvas
+function depuisEvenement(ev) {
+  const r = canvas.getBoundingClientRect();
+  const px = (ev.clientX - r.left) * canvas.width / r.width;
+  const py = (ev.clientY - r.top) * canvas.height / r.height;
+  return [px / K, H - py / K];
+}
+function poster(url, donnees) {
+  return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(donnees || {}) });
+}
+
+canvas.addEventListener('pointerdown', ev => { depart = depuisEvenement(ev); glisse = null; canvas.setPointerCapture(ev.pointerId); });
+canvas.addEventListener('pointermove', ev => { if (depart) glisse = depuisEvenement(ev); });
+canvas.addEventListener('pointerup', ev => {
+  if (!depart) return;
+  const fin = depuisEvenement(ev);
+  const d = Math.hypot(fin[0] - depart[0], fin[1] - depart[1]);
+  const cap = d > 40 ? Math.atan2(fin[1] - depart[1], fin[0] - depart[0]) * 180 / Math.PI : null;
+  poster('/cible', { x: depart[0], y: depart[1], cap: cap });
+  depart = glisse = null;
+});
+document.getElementById('stop').onclick = () => poster('/stop');
+document.getElementById('couper').onclick = () => poster('/couper');
+const curseur = document.getElementById('vmax');
+curseur.oninput = () => { document.getElementById('vmax-val').textContent = curseur.value + ' mm/s'; };
+curseur.onchange = () => poster('/vitesse', { vmax: Number(curseur.value) });
+
+function fleche(x, y, cap, long, couleur, epaisseur) {
+  const [a, b] = vers(x, y), t = cap * Math.PI / 180;
+  const [c, d] = vers(x + long * Math.cos(t), y + long * Math.sin(t));
+  ctx.strokeStyle = couleur; ctx.lineWidth = epaisseur;
+  ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke();
+  const ang = Math.atan2(d - b, c - a);
+  ctx.beginPath(); ctx.moveTo(c, d);
+  ctx.lineTo(c - 14 * Math.cos(ang - 0.5), d - 14 * Math.sin(ang - 0.5));
+  ctx.lineTo(c - 14 * Math.cos(ang + 0.5), d - 14 * Math.sin(ang + 0.5));
+  ctx.closePath(); ctx.fillStyle = couleur; ctx.fill();
+}
+
+function dessiner() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const image = (caseLoc.checked && fondLoc.complete && fondLoc.naturalWidth) ? fondLoc : fond;
+  if (image.complete) ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  if (etat) {
+    if (etat.trajet && etat.trajet.length > 1) {
+      ctx.strokeStyle = 'rgba(245,217,10,0.9)'; ctx.lineWidth = 3; ctx.beginPath();
+      etat.trajet.forEach((p, i) => { const [a, b] = vers(p[0], p[1]); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); });
+      ctx.stroke();
+    }
+    if (etat.cible) {
+      const [a, b] = vers(etat.cible.x, etat.cible.y);
+      ctx.strokeStyle = '#46a758'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(a - 16, b - 16); ctx.lineTo(a + 16, b + 16); ctx.moveTo(a + 16, b - 16); ctx.lineTo(a - 16, b + 16); ctx.stroke();
+      if (etat.cible.cap !== null) {
+        if (etat.cible.cap_auto) ctx.setLineDash([8, 6]);
+        fleche(etat.cible.x, etat.cible.y, etat.cible.cap, 150, etat.cible.aveugle ? '#f59e0b' : '#46a758', 3);
+        ctx.setLineDash([]);
+      }
+    }
+    if (etat.vraie) {
+      const [a, b] = vers(etat.vraie.x, etat.vraie.y);
+      ctx.setLineDash([6, 5]); ctx.strokeStyle = 'white'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(a, b, 120 * K, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (etat.pose) {
+      const [a, b] = vers(etat.pose.x, etat.pose.y);
+      ctx.fillStyle = etat.mesure_fraiche ? '#e5484d' : '#f59e0b';
+      ctx.beginPath(); ctx.arc(a, b, 120 * K, 0, 2 * Math.PI); ctx.globalAlpha = 0.35; ctx.fill(); ctx.globalAlpha = 1;
+      fleche(etat.pose.x, etat.pose.y, etat.pose.cap, 200, ctx.fillStyle, 4);
+    }
+  }
+  if (depart && glisse) fleche(depart[0], depart[1], Math.atan2(glisse[1] - depart[1], glisse[0] - depart[0]) * 180 / Math.PI,
+                               Math.hypot(glisse[0] - depart[0], glisse[1] - depart[1]), '#46a758', 2);
+  requestAnimationFrame(dessiner);
+}
+requestAnimationFrame(dessiner);
+
+const f = (v, n = 0) => (v === null || v === undefined) ? '–' : v.toFixed(n);
+async function rafraichir() {
+  try {
+    etat = await (await fetch('/etat.json')).json();
+    document.getElementById('statut').textContent = etat.statut;
+    document.getElementById('pose').textContent = etat.pose ? `${f(etat.pose.x)} ; ${f(etat.pose.y)} mm, ${f(etat.pose.cap, 1)}°` : '–';
+    document.getElementById('cible').textContent = etat.cible ? `${f(etat.cible.x)} ; ${f(etat.cible.y)} mm` + (etat.cible.cap !== null ? `, ${f(etat.cible.cap, 0)}°` : '') : '–';
+    document.getElementById('age').textContent = etat.age_mesure_s === null ? '–' : `il y a ${f(etat.age_mesure_s * 1000)} ms`;
+    // Une image par caméra, créées au premier état reçu.
+    const boite = document.getElementById('cameras');
+    if (!boite.childElementCount) etat.cameras.forEach((c, k) => {
+      const im = document.createElement('img');
+      im.src = `/camera/${k}.mjpg`; im.alt = `caméra ${c.nom}`; im.className = 'camera';
+      im.style.cssText = 'width:100%; border-radius:8px; display:block; background:#000';
+      boite.appendChild(im);
+    });
+    document.getElementById('inliers').textContent =
+      etat.cameras.map(c => `${c.nom} ${c.ok ? c.inliers : '✗'}`).join(' · ');
+    const fu = etat.fusion;
+    if (etat.cameras.length > 1) {
+      document.getElementById('ligne-ecart').style.display = 'flex';
+      const el = document.getElementById('ecart-cam');
+      el.textContent = fu.ecart_mm === null ? '–' : `${f(fu.ecart_mm, 1)} mm, ${f(fu.ecart_deg, 2)}°`;
+      el.style.color = fu.desaccord ? '#f59e0b' : '';
+    }
+    document.getElementById('hz').textContent = `${f(etat.poses_par_s, 1)} · ${f(etat.calcul_ms)} ms`;
+    // Heure de prise de vue (capteur) : normal. « réception » en orange : images datées en retard.
+    const hd = etat.horodatage || [], rt = etat.retard_ms || [];
+    const elH = document.getElementById('horodatage');
+    elH.textContent = hd.map((h, k) => h + (rt[k] !== null && rt[k] !== undefined ? ` (${f(rt[k])} ms)` : '')).join(' · ') || '–';
+    elH.style.color = hd.some(h => h !== 'capteur') ? '#f59e0b' : '';
+    const inc = etat.incertitude;
+    document.getElementById('incertitude').textContent = inc ? `± ${f(Math.max(inc[0], inc[1]), 1)} mm, ± ${f(inc[2], 2)}°`
+      : (etat.estimateur === 'simple' ? 'estimateur simple' : '–');
+    if (document.activeElement !== curseur) { curseur.value = etat.vmax; document.getElementById('vmax-val').textContent = etat.vmax + ' mm/s'; }
+    document.getElementById('alerte').style.display = (etat.cible && etat.cible.aveugle) ? 'block' : 'none';
+    caseLoc.parentElement.style.display = etat.fond_localisabilite ? 'block' : 'none';
+    if (etat.vraie) {
+      document.getElementById('ligne-vraie').style.display = 'flex';
+      document.getElementById('ecart').textContent = `${f(etat.ecart_vraie_mm, 1)} mm`;
+    }
+  } catch (e) { document.getElementById('statut').textContent = 'Pas de réponse du robot'; }
+  setTimeout(rafraichir, 100);
+}
+rafraichir();
+</script>
+</body>
+</html>

@@ -1,0 +1,188 @@
+"""
+Enregistrer une séquence de calibration : le robot roule tout seul sur le
+tapis pendant ~35 s et on garde les images de chaque caméra et les vitesses
+appliquées par l'Arduino. Le calcul se fait ensuite avec
+scripts/calibrer_en_roulant.py (sur le Pi ou sur l'ordinateur).
+
+Séquence (lente, pour des images nettes) :
+  arrêt 1,5 s ; avance 500 mm ; arrêt ; tour complet sur place vers la
+  gauche ; arrêt ; recul 500 mm ; arrêt.
+Place le robot au centre de la table, avant tourné vers le côté bleu
+(pose 1500, 1000, 0), à 10 cm et 10° près. Il lui faut 60 cm libres devant.
+
+Les caméras enregistrées sont celles de config/cameras.json (connecteurs 0
+et 1). Leur montage n'a pas besoin d'être juste : les images sont gardées
+brutes, telles que le capteur les donne, et scripts/calibrer_en_roulant.py
+mesure tout (hauteur, inclinaison, image à l'envers, direction regardée...)
+avec les tags ArUco du tapis.
+
+Sur le Pi (Arduino base_pilotee) :
+  python3 -m scripts.enregistrer_calibration --port /dev/ttyACM0 --sortie donnees/calibration/essai1
+En simulation, avec des caméras « vraies » montées autrement que ce que dit
+config/cameras.json (pour vérifier que la calibration les retrouve) :
+  python -m scripts.enregistrer_calibration --simulation --cameras-vraies config/simulation_cameras_vraies.json
+
+Sorties dans le dossier --sortie : une image PNG par caméra environ 6 fois
+par seconde (<camera>/NNNN.png), images.csv (instant, phase, caméra,
+fichier), vitesses.csv (vitesse appliquée, 50 fois/s), sequence.json.
+"""
+
+import argparse
+import csv
+import json
+import math
+import os
+import shutil
+import time
+
+import cv2
+
+from tapis.config_cameras import charger_cameras
+
+DONNEES = os.path.join(os.path.dirname(__file__), "..", "donnees")
+CONFIG_CAMERAS = os.path.join(os.path.dirname(__file__), "..", "config", "cameras.json")
+PERIODE = 0.02                  # consignes 50 fois/s (chien de garde de l'Arduino : 200 ms)
+IMAGES_PAR_S = 6.0
+V = 100.0                       # mm/s : 0,4 mm de flou de bougé avec 4 ms de temps de pose
+W = 0.4                         # rad/s
+DISTANCE = 500.0                # mm
+ARRET = 1.5                     # s
+
+
+def sequence():
+    """(nom, vx, vy, w, durée). Les rampes de l'Arduino (500 mm/s², 4 rad/s²)
+    gardent la distance et l'angle : vitesse × durée."""
+    return [("arret0", 0, 0, 0, ARRET),
+            ("avance", V, 0, 0, DISTANCE / V), ("arret1", 0, 0, 0, ARRET),
+            ("rotation", 0, 0, W, 2 * math.pi / W), ("arret2", 0, 0, 0, ARRET),
+            ("recul", -V, 0, 0, DISTANCE / V), ("arret3", 0, 0, 0, ARRET)]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cameras", default=CONFIG_CAMERAS)
+    ap.add_argument("--simulation", action="store_true")
+    ap.add_argument("--cameras-vraies", help="simulation : caméras réellement montées (sinon --cameras)")
+    ap.add_argument("--depart", type=float, nargs=3, default=(1500.0, 1000.0, 0.0), metavar=("X", "Y", "CAP"))
+    ap.add_argument("--port", default="/dev/ttyACM0")
+    ap.add_argument("--taille", default="1152x648")
+    ap.add_argument("--mise-au-point", type=float, default=1.4)
+    ap.add_argument("--exposition-us", type=int, default=4000)
+    ap.add_argument("--sortie", default=os.path.join(DONNEES, "calibration", "essai"))
+    args = ap.parse_args()
+
+    largeur, hauteur = (int(v) for v in args.taille.lower().split("x"))
+    cameras = charger_cameras(args.cameras)
+    if os.path.exists(args.sortie):
+        shutil.rmtree(args.sortie)
+    for c in cameras:
+        os.makedirs(os.path.join(args.sortie, c.nom))
+
+    if args.simulation:
+        from tapis.carte import charger_gris
+        from tapis.pilotage import RobotSimule
+        from tapis.simulation import SimulateurVue
+        vraies = charger_cameras(args.cameras_vraies or args.cameras)
+        gris = charger_gris(os.path.join(DONNEES, "carte_0.5mm.png"))
+        sims = [SimulateurVue(gris, 0.5, v.modele_camera(largeur, hauteur), v.montage, surechantillonnage=2)
+                for v in vraies]
+        robot = RobotSimule(tuple(args.depart))
+        horloge = [0.0]                          # temps simulé : pas besoin d'attendre
+
+        def maintenant():
+            return horloge[0]
+
+        def attendre(dt):
+            horloge[0] += dt
+            robot.avancer(horloge[0])
+
+        def images():
+            # Caméra « vraie » montée à l'envers : le capteur donne l'image tournée de 180°.
+            return [(c, cv2.rotate(im, cv2.ROTATE_180) if v.retourner else im, horloge[0])
+                    for c, v, im in ((c, v, sim.rendre(robot.pose_vraie)) for c, v, sim in zip(cameras, vraies, sims))]
+    else:
+        from tapis.flux import Flux, commande_rpicam
+        from tapis.pilotage import LiaisonArduino
+        robot = LiaisonArduino(args.port)
+        if not robot.pret.is_set():
+            print("Pas de réponse de l'Arduino (port ? base_pilotee.ino ? moniteur série fermé ?)")
+            return
+        flux = []
+        for c in cameras:
+            f = Flux(commande_rpicam(largeur, hauteur, 30, args.mise_au_point, args.exposition_us, camera=c.index),
+                     largeur, hauteur)
+            f.start()
+            flux.append(f)
+        vus = [0] * len(cameras)
+        for k, f in enumerate(flux):                # première image de chaque caméra
+            r = f.suivante(0, delai=5.0)
+            if r is None:
+                print(f"La caméra {cameras[k].nom} (connecteur {cameras[k].index}) ne donne pas d'image.")
+                return
+        maintenant = time.monotonic
+
+        def attendre(dt):
+            time.sleep(dt)
+
+        def images():
+            sortie = []
+            for k, (c, f) in enumerate(zip(cameras, flux)):
+                r = f.suivante(vus[k], delai=0.1)
+                if r is None:
+                    continue
+                im, t, vus[k] = r
+                sortie.append((c, im, t))       # image brute : la calibration détecte si elle est à l'envers
+            return sortie
+
+    phases, lignes_images, lignes_vitesses = [], [], []
+    numero = {c.nom: 0 for c in cameras}
+    print("Le robot va rouler seul pendant ~35 s. Main près de l'arrêt d'urgence. Ctrl+C arrête tout.")
+    if not args.simulation:
+        input("Entrée pour démarrer...")
+    t_image = -1.0
+    try:
+        for nom, vx, vy, w, duree in sequence():
+            t0 = maintenant()
+            phases.append({"nom": nom, "debut": t0, "vx": vx, "vy": vy, "w": w})
+            print(f"  {nom}", flush=True)
+            while maintenant() - t0 < duree:
+                if vx or vy or w:
+                    robot.envoyer(vx, vy, w)
+                else:
+                    robot.arreter()
+                attendre(PERIODE)
+                t = maintenant()
+                lignes_vitesses.append([round(t, 4)] + [round(v, 4) for v in robot.vitesse_reelle()])
+                if t - t_image >= 1.0 / IMAGES_PAR_S:
+                    t_image = t
+                    for c, im, t_im in images():
+                        fichier = f"{c.nom}/{numero[c.nom]:04d}.png"
+                        cv2.imwrite(os.path.join(args.sortie, fichier), im)
+                        numero[c.nom] += 1
+                        lignes_images.append([round(t_im, 4), nom, c.nom, fichier])
+            phases[-1]["fin"] = maintenant()
+    except KeyboardInterrupt:
+        print("Interrompu : séquence incomplète.")
+    finally:
+        robot.arreter()
+        if not args.simulation:
+            time.sleep(0.2)
+            for f in flux:
+                f.arreter()
+
+    with open(os.path.join(args.sortie, "images.csv"), "w", newline="") as f:
+        csv.writer(f).writerows([["t", "phase", "camera", "fichier"]] + lignes_images)
+    with open(os.path.join(args.sortie, "vitesses.csv"), "w", newline="") as f:
+        csv.writer(f).writerows([["t", "vx", "vy", "w"]] + lignes_vitesses)
+    meta = {"depart": list(args.depart), "taille": args.taille, "simulation": args.simulation, "images_brutes": True,
+            "cameras": [c.en_dict() for c in cameras], "phases": phases}
+    if args.simulation:
+        meta["cameras_vraies"] = [v.en_dict() for v in vraies]
+        meta["glissement_simule"] = list(robot.glissement)
+    with open(os.path.join(args.sortie, "sequence.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=1, ensure_ascii=False)
+    print(f"{len(lignes_images)} images enregistrées dans {args.sortie}")
+
+
+if __name__ == "__main__":
+    main()

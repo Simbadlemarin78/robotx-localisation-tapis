@@ -1,0 +1,35 @@
+{
+ "nom": "simulation_avant_vraie",
+ "largeur": 2304,
+ "hauteur": 1296,
+ "K": [
+  [
+   1809.4029270806873,
+   0.0,
+   1151.5
+  ],
+  [
+   0.0,
+   1809.4029270806873,
+   647.5
+  ],
+  [
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "distorsion": [
+  0.02,
+  0.0,
+  0.0,
+  0.0,
+  0.0
+ ],
+ "global_shutter": false,
+ "champs_deg": [
+  64.96770402176044,
+  39.40785626145694
+ ],
+ "note": "cam\u00e9ra fictive pour tester la calibration : focale x1.02, k1 = 0.02"
+}

@@ -1,0 +1,29 @@
+{
+  "cameras": [
+    {
+      "nom": "avant",
+      "index": 1,
+      "modele": "config/camera_avant_calibree.json",
+      "hauteur_mm": 155.1919241159144,
+      "inclinaison_deg": 27.739440856025986,
+      "roulis_deg": -4.764658406920525,
+      "lacet_deg": -0.5467527909555088,
+      "x_mm": 124.82712219465989,
+      "y_mm": 24.754746214487955,
+      "retourner": true
+    },
+    {
+      "nom": "arriere",
+      "index": 0,
+      "modele": "config/camera_arriere_calibree.json",
+      "hauteur_mm": 154.7311165879598,
+      "inclinaison_deg": 23.021340615929944,
+      "roulis_deg": -1.781139092961768,
+      "lacet_deg": -179.47944402356518,
+      "x_mm": -51.87714576577217,
+      "y_mm": 26.615341220739907,
+      "retourner": true
+    }
+  ],
+  "taille": "640x360"
+}

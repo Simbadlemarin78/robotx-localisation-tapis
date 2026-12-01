@@ -1,0 +1,29 @@
+{
+  "cameras": [
+    {
+      "nom": "avant",
+      "index": 0,
+      "modele": "config/simulation/camera_avant_vraie.json",
+      "hauteur_mm": 342,
+      "inclinaison_deg": 31.3,
+      "roulis_deg": 0.8,
+      "lacet_deg": 1.5,
+      "x_mm": 128,
+      "y_mm": 6,
+      "retourner": false
+    },
+    {
+      "nom": "arriere",
+      "index": 1,
+      "modele": "config/simulation/camera_arriere_vraie.json",
+      "hauteur_mm": 357,
+      "inclinaison_deg": 29.2,
+      "roulis_deg": -0.6,
+      "lacet_deg": 178.8,
+      "x_mm": -115,
+      "y_mm": -4,
+      "retourner": false
+    }
+  ],
+  "note": "Montage fictif, différent de config/cameras.json, pour vérifier en simulation que la calibration en roulant le retrouve."
+}

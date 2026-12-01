@@ -1,0 +1,744 @@
+"""
+Pilotage du robot depuis une page web : clic sur la carte -> le robot y va.
+
+Sur le Raspberry Pi du robot (caméras décrites dans config/cameras.json) :
+  python3 -m scripts.piloter --depart 1500 1000 0
+puis ouvrir http://<adresse-du-pi>:8000 sur l'ordinateur (même Wi-Fi).
+
+Sans matériel, sur l'ordinateur (robot simulé, caméras simulées, vraie
+localisation dans la boucle) :
+  python -m scripts.piloter --simulation --depart 300 1000 0
+puis ouvrir http://localhost:8000. Une seule caméra :
+  python -m scripts.piloter --simulation --depart 300 1000 0 --cameras config/camera_avant_seule.json
+
+Ce qui tourne en parallèle :
+  - localisation : à chaque tour, la dernière image de chaque caméra est
+    localisée (les caméras en parallèle, une par cœur du processeur), puis
+    les caméras qui ont réussi sont fusionnées en une seule pose
+    (tapis/fusion.py), datée de l'instant de la PRISE DE VUE (heure du
+    capteur, tapis/flux.py). Le filtre de Kalman (tapis/kalman.py) revient à
+    cet instant, y pondère la pose caméra avec l'odométrie selon la
+    confiance de chacune, puis rejoue les vitesses reçues depuis ;
+  - commande (50 fois/s) : l'estimation avance avec la vitesse réellement
+    appliquée par l'Arduino ; si une cible est donnée, le régulateur calcule
+    la vitesse à envoyer (en ligne droite, dans n'importe quelle direction :
+    la base mecanum se déplace aussi en crabe et en diagonale, en tournant
+    en même temps si le cap d'arrivée est différent). Si aucune caméra ne
+    donne de pose, le robot continue « à l'estime » (avec les seuls pas
+    moteurs), lentement, sur au plus 400 mm et 90° ; au-delà il se considère
+    perdu, tourne sur place pour que la caméra avant regarde le centre de la
+    table (là, la localisation réussit à 100 % en simulation), puis reprend
+    sa route ;
+  - cap d'arrivée : un simple clic choisit le cap le plus proche du cap
+    actuel pour lequel au moins une caméra se localise à l'arrivée (carte de
+    localisabilité, scripts/carte_localisabilite.py) ;
+  - page web : carte, robot, cible, images des caméras, bouton STOP.
+Sans consigne (pas de cible, STOP, programme arrêté), l'Arduino freine seul
+au bout de 200 ms et coupe les moteurs au bout de 2 s.
+
+Simulation réaliste (valeurs par défaut) : chaque image montre le robot tel
+qu'il était --sim-retard secondes plus tôt, les deux caméras ne prennent pas
+leurs images au même instant, un tour de localisation dure au moins
+--sim-periode (comme sur le Pi), et les poses caméra tremblent en roulant
+(--sim-bruit, vibrations). --sim-horodatage reception reproduit l'ancien
+défaut (image datée à sa réception), --estimateur simple l'ancien estimateur.
+"""
+
+import argparse
+import csv
+import json
+import math
+import os
+import random
+import shlex
+import signal
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import cv2
+import numpy as np
+
+from tapis import parametres as P
+from tapis.affichage import carte_couleur, points_inliers_camera
+from tapis.carte import charger_carte_grille, charger_gris
+from tapis.config_cameras import charger_cameras
+from tapis.fusion import composer, ecart_poses, fusionner, inverser
+from tapis.kalman import FiltreKalman, bruit_mesure
+from tapis.localisabilite import CarteLocalisabilite
+from tapis.localisation import Localisateur
+from tapis.pilotage import AllerAuPoint, EstimateurPose, LiaisonArduino, RobotSimule
+from tapis.reperes import ecart_angle_deg
+from tapis.roues import CHEMIN_ROUES, RouesCorrigees, charger_roues
+from tapis.suivi import INLIERS_MIN_RECHERCHE_GLOBALE, SAUT_MAX_DEG, SAUT_MAX_MM
+
+DONNEES = os.path.join(os.path.dirname(__file__), "..", "donnees")
+PAGE = os.path.join(os.path.dirname(__file__), "..", "tapis", "interface_pilotage.html")
+FREQUENCE_COMMANDE = 50.0
+# Âge de la dernière pose caméra, compté depuis la PRISE DE VUE (avant le
+# 01/12/2026 : depuis la réception, d'où 0,4 au lieu de 0,3). Sur le Pi, une
+# pose a ~0,1–0,2 s quand la suivante arrive. Plus vieille : on roule à l'estime.
+MESURE_FRAICHE_S = 0.4
+# À l'estime, la pose n'est tenue que par les pas moteurs ; les roues mecanum
+# glissent de quelques % (simulation : 4 % en avant, 10 % en crabe, 6 % en
+# rotation). Mesuré en simulation : 37 et 39 mm d'erreur au moment où le
+# robot atteint ces limites, rattrapés dès que la caméra revoit le tapis.
+ESTIME_DISTANCE_MAX_MM = 400.0
+ESTIME_ROTATION_MAX_DEG = 90.0
+ESTIME_VITESSE_MAX = 150.0        # mm/s
+RELOCALISATION_W = 0.6            # rad/s, rotation sur place quand le robot est perdu
+# Robot perdu : son estimation s'est éloignée de plus de SAUT_MAX_MM (150 mm) ou
+# SAUT_MAX_DEG (20°) de la vérité (caméras aveugles 2,4 s à 500 mm/s en tournant,
+# robot poussé), et toutes les poses caméra sont refusées. Essai réel du
+# 01/12/2026, 16h41 : poses refusées pendant 15 s alors que les deux caméras
+# s'accordaient à 33 mm. Deux remèdes :
+#   - sans pose acceptée depuis RECHERCHE_GLOBALE_APRES_S, chaque caméra cherche
+#     dans toute la carte (au moins 20 inliers exigés, comme au démarrage) ;
+#   - deux poses refusées de suite qui s'accordent entre elles (le déplacement
+#     mesuré par l'odométrie entre les deux pris en compte), alors qu'aucune
+#     pose n'est acceptée depuis RECALAGE_APRES_S : l'estimation repart de là.
+RECHERCHE_GLOBALE_APRES_S = 1.0
+RECALAGE_APRES_S = 0.5
+RECALAGE_ACCORD_MM = 40.0
+RECALAGE_ACCORD_DEG = 5.0
+# Perdu près d'un bord ou d'un coin (essai réel du 01/12, 17h33 : arrivé à
+# 160 mm du bord bas, les deux caméras voyaient trop peu de tapis) : après
+# s'être tourné vers le centre, le robot y avance lentement, à l'estime, sur
+# RECENTRAGE_MAX_MM au plus, jusqu'à retrouver une pose ; puis il attend.
+# Tant qu'il est perdu, un tour sur deux cherche autour de l'estimation
+# (6 inliers suffisent) et l'autre dans toute la carte (20 exigés) : à
+# 17h33, la caméra arrière trouvait 10 à 13 points, refusés par la seule
+# recherche globale.
+RECENTRAGE_VITESSE = 100.0        # mm/s
+RECENTRAGE_MAX_MM = 300.0
+MARGE_BORD_MM = 150.0             # pas de cible plus près du bord de la table
+CARTE_LOCALISABILITE = os.path.join(DONNEES, "localisabilite", "localisabilite.csv")
+CONFIG_CAMERAS = os.path.join(os.path.dirname(__file__), "..", "config", "cameras.json")
+
+
+class Voie:
+    """Une caméra et tout ce qui la concerne : localisateur, source d'images
+    (flux rpicam-vid ou simulateur), dernier résultat, image pour la page."""
+
+    def __init__(self, camera_robot, localisateur):
+        self.cam = camera_robot
+        self.nom = camera_robot.nom
+        self.loc = localisateur
+        self.flux = None
+        self.simulateur = None
+        self.vu = 0                    # numéro de la dernière image traitée
+        self.inliers = 0
+        self.ok = False
+        self.jpeg, self.numero_jpeg = None, 0
+
+
+class Pilote:
+    def __init__(self, args):
+        self.args = args
+        self.verrou = threading.Lock()
+        self.en_marche = True
+        self.cible = None              # (x, y, cap ou None)
+        self.cible_info = {}           # cap choisi automatiquement ? caméra aveugle à l'arrivée ?
+        self.estime = [0.0, 0.0]       # mm et degrés parcourus depuis la dernière pose caméra
+        self.statut = "en attente d'une première pose"
+        self.trajet = []
+        self.instants_mesure = []
+        self.cond_jpeg = threading.Condition()
+        self.journal, self.arrivees, self.journal_cameras = [], [], []
+        self.derniere_fusion = {}
+        self.calculs_ms = []
+
+        largeur, hauteur = (int(v) for v in args.taille.lower().split("x"))
+        self.cameras = charger_cameras(args.cameras)
+        print("Préparation de la localisation ("
+              + ", ".join(f"{c.nom} : connecteur {c.index}" for c in self.cameras) + ")...", flush=True)
+        carte = charger_carte_grille(os.path.join(DONNEES, "carte_1mm.png"))
+        self.voies = []
+        for c in self.cameras:
+            modele = c.modele_camera(largeur, hauteur)
+            v = Voie(c, Localisateur(carte, modele, c.montage, dossier_cache=DONNEES))
+            v.modele = modele
+            self.voies.append(v)
+        self.pool = ThreadPoolExecutor(max_workers=len(self.voies))
+        self.estimateur = FiltreKalman() if args.estimateur == "kalman" else EstimateurPose()
+        self.t_tour = 0.0
+        self.alea = random.Random(2)
+        self.horodatage_sim = "capteur" if args.sim_horodatage == "capteur" else "réception"
+        self.candidat = None           # dernière pose caméra refusée : (instant, pose)
+        self.recalages = 0
+        self.tours_perdu = 0
+        self.recentrage = None         # pose (estimée) où le robot a commencé à se recentrer
+        self.controleur = AllerAuPoint(v_max=args.vmax, tol_mm=args.tolerance)
+        self.depart = tuple(args.depart) if args.depart else None
+        self.localisabilite, self.png_localisabilite = None, None
+        if args.localisabilite and os.path.exists(args.localisabilite):
+            self.localisabilite = CarteLocalisabilite(args.localisabilite)
+            if self.localisabilite.memes_cameras(self.cameras) is False:
+                print("ATTENTION : la carte de localisabilité a été calculée pour d'autres caméras que "
+                      f"{args.cameras}. Relance scripts/carte_localisabilite.py.", flush=True)
+            png = os.path.join(os.path.dirname(args.localisabilite), "localisabilite.png")
+            if os.path.exists(png):
+                self.png_localisabilite = open(png, "rb").read()
+        else:
+            print("Pas de carte de localisabilité : le cap d'arrivée ne sera pas choisi automatiquement.",
+                  flush=True)
+
+        if args.simulation:
+            from tapis.simulation import SimulateurVue
+            pose0 = self.depart or (300.0, 1000.0, 0.0)
+            self.robot = RobotSimule(pose0)
+            gris = charger_gris(os.path.join(DONNEES, "carte_0.5mm.png"))
+            # Caméras simulées : montées comme le dit --cameras, ou autrement
+            # (--cameras-vraies) pour voir l'effet d'un montage mal mesuré.
+            vraies = charger_cameras(args.cameras_vraies) if args.cameras_vraies else self.cameras
+            for v, c in zip(self.voies, vraies):
+                v.simulateur = SimulateurVue(gris, 0.5, c.modele_camera(largeur, hauteur), c.montage,
+                                             surechantillonnage=1)
+        else:
+            from tapis.flux import Flux, commande_rpicam
+            self.robot = LiaisonArduino(args.port)
+            for m in list(self.robot.messages):
+                print("Arduino :", m)
+            for v in self.voies:
+                commande = (shlex.split(args.commande) if args.commande else
+                            commande_rpicam(largeur, hauteur, 30, args.mise_au_point, args.exposition_us,
+                                            camera=v.cam.index))
+                v.flux = Flux(commande, largeur, hauteur)
+                v.flux.start()
+        self.simulation = args.simulation
+        # Corrections des roues mesurées par scripts/calibrer_robot.py (tapis/roues.py).
+        fd, fr, message = charger_roues(None if args.roues == "aucun" else args.roues)
+        print(message if args.roues != "aucun" else "Roues : aucune correction (--roues aucun).", flush=True)
+        if (fd, fr) != (1.0, 1.0):
+            self.robot = RouesCorrigees(self.robot, fd, fr)
+
+        # Carte affichée : PDF si donné, sinon la carte en couleur fournie dans donnees/, sinon la carte grise.
+        chemin_couleur = os.path.join(DONNEES, "carte_couleur_1500.png")
+        if args.pdf:
+            fond = carte_couleur(args.pdf, 1500)
+        elif os.path.exists(chemin_couleur):
+            fond = cv2.imread(chemin_couleur)
+        else:
+            fond = cv2.cvtColor(cv2.resize(carte, (1500, 1000)), cv2.COLOR_GRAY2BGR)
+        self.png_carte = cv2.imencode(".png", fond)[1].tobytes()
+
+    # ------------------------------------------------------- images
+    def images_suivantes(self):
+        """Liste de (voie, image, instant de prise de vue) : une image récente
+        par caméra (les caméras qui n'ont rien de neuf sont sautées)."""
+        if self.simulation:
+            return self.images_simulees()
+        sortie = []
+        for k, v in enumerate(self.voies):
+            # La première caméra cadence la boucle ; les autres livrent leur
+            # image la plus récente (au plus une période d'image plus tard).
+            r = v.flux.suivante(v.vu, delai=2.0 if k == 0 else 0.05)
+            if r is None:
+                continue
+            image, t, v.vu = r
+            if v.cam.retourner:
+                image = cv2.rotate(image, cv2.ROTATE_180)
+            sortie.append((v, image, t))
+        return sortie
+
+    def images_simulees(self):
+        """Les caméras simulées voient la VRAIE pose du robot simulé, telle
+        qu'elle était à l'instant de leur prise de vue : --sim-retard avant
+        maintenant, plus un décalage aléatoire propre à chaque caméra (elles
+        ne sont pas synchronisées, une image toutes les 33 ms). La pose vue
+        tremble en roulant (vibrations, --sim-bruit). Datée de la prise de vue
+        (heure du capteur) ou, avec --sim-horodatage reception, de maintenant."""
+        a = self.args
+        time.sleep(max(0.01, a.sim_periode - (time.monotonic() - self.t_tour)))
+        t = time.monotonic()
+        self.t_tour = t
+        self.robot.avancer(t)
+        prises = []
+        for v in self.voies:
+            t_c = t - a.sim_retard - self.alea.uniform(0.0, 1.0 / 30)
+            (x, y, cap), vit = self.robot.pose_vraie_a(t_c)
+            k = math.hypot(vit[0], vit[1]) / 100.0 + abs(vit[2]) / 0.4
+            s_mm = a.sim_bruit_arret + a.sim_bruit * k
+            s_deg = 0.25 * k * a.sim_bruit / 4.0
+            pose = (x + self.alea.gauss(0, s_mm), y + self.alea.gauss(0, s_mm), cap + self.alea.gauss(0, s_deg))
+            prises.append((v, pose, t_c if a.sim_horodatage == "capteur" else t))
+        images = list(self.pool.map(lambda p: p[0].simulateur.rendre(p[1]), prises))
+        if a.sim_aveugle and a.sim_aveugle[0] <= t - self.t_debut < a.sim_aveugle[1]:
+            images = [np.full_like(im, 176) for im in images]          # caméras aveugles (essai du robot perdu)
+        return [(v, im, t_im) for (v, _, t_im), im in zip(prises, images)]
+
+    # ------------------------------------------------- localisation
+    def boucle_localisation(self):
+        t_vue = 0.0
+        while self.en_marche:
+            images = self.images_suivantes()
+            if not images:
+                if not self.simulation and all(v.flux.fini for v in self.voies):
+                    self.statut = "caméras arrêtées"
+                    return
+                continue
+            initialise = self.estimateur.pose is not None
+            age = self.estimateur.age_mesure(time.monotonic()) if initialise else None
+            perdu = age is not None and age > RECHERCHE_GLOBALE_APRES_S
+            self.tours_perdu = self.tours_perdu + 1 if perdu else 0
+            globale = perdu and self.tours_perdu % 2 == 0          # un tour sur deux : toute la carte
+            t0 = time.perf_counter()
+
+            def localiser(item):
+                v, image, t = item
+                depart = None if globale else (self.estimateur.pose_a(t) if initialise else self.depart)
+                r = v.loc.localiser(image, depart, garder_debug=True)
+                ok = r.succes and not (depart is None and r.n_inliers < INLIERS_MIN_RECHERCHE_GLOBALE)
+                return r, ok
+
+            resultats = list(self.pool.map(localiser, images))
+            mesures = []
+            for (v, _, t), (r, ok) in zip(images, resultats):
+                v.ok, v.inliers = ok, (r.n_inliers if ok else 0)
+                if ok:
+                    mesures.append((v.nom, t, r))
+
+            accepte, pose, info = False, None, {}
+            if mesures:
+                t_ref, pose, info = fusionner(mesures, self.estimateur.pose_a if initialise else None)
+                prevue = self.estimateur.pose_a(t_ref) if initialise else self.depart
+                accepte = True
+                if prevue is not None:
+                    saut = math.hypot(pose[0] - prevue[0], pose[1] - prevue[1])
+                    accepte = saut <= SAUT_MAX_MM and abs(ecart_angle_deg(pose[2], prevue[2])) <= SAUT_MAX_DEG
+                recale = initialise and not accepte and self.recaler(t_ref, pose)
+                if recale:
+                    initialise = False          # l'estimation repart de cette pose
+                    info["recalage"] = True
+                    accepte = True
+                if accepte:
+                    # Confiance dans cette pose : moins en roulant (vibrations),
+                    # moins avec une seule caméra ou deux caméras en désaccord.
+                    R = bruit_mesure(self.robot.vitesse_reelle(), len(info["cameras"]), info.get("ecart"))
+                    if initialise:
+                        info["kalman"] = self.estimateur.corriger(t_ref, pose, R)
+                    else:
+                        self.estimateur.initialiser(t_ref, pose, R)
+                    with self.verrou:
+                        self.estime = [0.0, 0.0]
+                        self.instants_mesure = (self.instants_mesure + [t_ref])[-30:]
+                        self.trajet = (self.trajet + [pose[:2]])[-400:]
+                        self.derniere_fusion = info
+            calcul = (time.perf_counter() - t0) * 1000
+            with self.verrou:
+                self.calculs_ms = (self.calculs_ms + [calcul])[-200:]
+            self.journaliser_cameras(images[0][2], images, resultats, accepte, pose, info, calcul)
+
+            if time.monotonic() - t_vue > 0.2:          # images caméra pour la page, 5 fois/s
+                t_vue = time.monotonic()
+                for (v, image, _), (r, ok) in zip(images, resultats):
+                    self.publier_camera(v, image, r if ok else None)
+
+    def recaler(self, t_ref, pose):
+        """Pose refusée (trop loin de l'estimation). Vrai s'il faut repartir
+        d'elle : la précédente pose refusée, avancée du déplacement mesuré par
+        l'odométrie depuis, tombe au même endroit, et aucune pose n'a été
+        acceptée depuis RECALAGE_APRES_S."""
+        c, self.candidat = self.candidat, (t_ref, pose)
+        age = self.estimateur.age_mesure(t_ref)
+        if c is None or age is None or age < RECALAGE_APRES_S or not (0 < t_ref - c[0] < 1.0):
+            return False
+        deplacement = composer(inverser(self.estimateur.pose_a(c[0])), self.estimateur.pose_a(t_ref))
+        attendue = composer(c[1], deplacement)
+        d_mm, d_deg = ecart_poses(attendue, pose)
+        if d_mm > RECALAGE_ACCORD_MM or d_deg > RECALAGE_ACCORD_DEG:
+            return False
+        estimee = self.estimateur.pose_a(t_ref)
+        self.candidat = None
+        self.recalages += 1
+        print(f"Recalé sur les caméras : l'estimation était à "
+              f"{math.hypot(pose[0] - estimee[0], pose[1] - estimee[1]):.0f} mm et "
+              f"{abs(float(ecart_angle_deg(pose[2], estimee[2]))):.0f}° de leur pose.", flush=True)
+        return True
+
+    def publier_camera(self, voie, image, r):
+        vue = cv2.cvtColor(cv2.resize(image, (480, int(480 * image.shape[0] / image.shape[1]))), cv2.COLOR_GRAY2BGR)
+        if r is not None:
+            k = 480 / image.shape[1]
+            for a, b in points_inliers_camera(voie.loc, r):
+                cv2.circle(vue, (int(a * k), int(b * k)), 3, (60, 220, 60), -1)
+        cv2.putText(vue, voie.nom, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+        jpeg = cv2.imencode(".jpg", vue, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
+        with self.cond_jpeg:
+            voie.jpeg, voie.numero_jpeg = jpeg, voie.numero_jpeg + 1
+            self.cond_jpeg.notify_all()
+
+    def journaliser_cameras(self, t, images, resultats, accepte, pose, info, calcul_ms):
+        ligne = [round(t, 3)]
+        par_nom = {v.nom: (r, ok) for (v, _, _), (r, ok) in zip(images, resultats)}
+        for v in self.voies:
+            r, ok = par_nom.get(v.nom, (None, False))
+            ligne += [int(ok), r.n_inliers if r is not None else ""]
+        ligne += [int(accepte)] + ([round(c, 1) for c in pose] if pose else ["", "", ""])
+        e = info.get("ecart")
+        ligne += [round(e[0], 1) if e else "", round(e[1], 2) if e else "", "+".join(info.get("cameras", [])) + (" (recalage)" if info.get("recalage") else ""),
+                  round(calcul_ms, 1)]
+        if self.simulation:
+            ligne += [round(c, 1) for c in self.robot.pose_vraie]
+        k = info.get("kalman") or {}
+        ages = [round(time.monotonic() - t_im, 3) for (_, _, t_im) in images]
+        ligne += [round(k["innovation_mm"], 1) if "innovation_mm" in k else "",
+                  round(k["d2"], 1) if "d2" in k else "", max(ages) if ages else "",
+                  "+".join(v.flux.horodatage if v.flux else self.horodatage_sim for (v, _, _) in images)]
+        inc = self.estimateur.incertitude() if hasattr(self.estimateur, "incertitude") else None
+        fg = self.estimateur.facteurs_glissement() if hasattr(self.estimateur, "facteurs_glissement") else None
+        ligne += [round(max(inc[0], inc[1]), 2) if inc else ""] + ([round(f, 4) for f in fg] if fg else ["", "", ""])
+        self.journal_cameras.append(ligne)
+
+    # ------------------------------------------------------ commande
+    def boucle_commande(self, scenario=None):
+        periode = 1.0 / FREQUENCE_COMMANDE
+        t_prec = time.monotonic()
+        while self.en_marche:
+            t = time.monotonic()
+            dt, t_prec = t - t_prec, t
+            if self.simulation:
+                self.robot.avancer(t)
+            vx, vy, w = self.robot.vitesse_reelle()
+            self.estimateur.predire(t, vx, vy, w)
+            pose = self.estimateur.pose
+            age = self.estimateur.age_mesure(t)
+
+            with self.verrou:
+                cible = self.cible
+                self.estime[0] += math.hypot(vx, vy) * dt
+                self.estime[1] += abs(math.degrees(w)) * dt
+                estime = list(self.estime)
+            if scenario and cible is None and pose is not None:
+                self.definir_cible(*scenario.pop(0))
+                cible = self.cible
+            commande = (0.0, 0.0, 0.0)
+            if cible is not None and pose is not None:
+                fraiche = age is not None and age < MESURE_FRAICHE_S
+                if not fraiche and (estime[0] > ESTIME_DISTANCE_MAX_MM or estime[1] > ESTIME_ROTATION_MAX_DEG):
+                    # Perdu : tourner sur place vers le centre de la table, puis attendre une pose.
+                    self.controleur.reinitialiser()
+                    # Cap du robot pour lequel une caméra regarde le centre : on prend la
+                    # caméra qui demande de tourner le moins.
+                    vers_centre = math.degrees(math.atan2(P.TABLE_Y_MM / 2 - pose[1], P.TABLE_X_MM / 2 - pose[0]))
+                    e = min((float(ecart_angle_deg(vers_centre - c.montage.lacet_deg, pose[2])) for c in self.cameras),
+                            key=abs)
+                    if self.recentrage is None:
+                        self.recentrage = pose
+                    parcouru = math.hypot(pose[0] - self.recentrage[0], pose[1] - self.recentrage[1])
+                    d_centre = math.hypot(P.TABLE_X_MM / 2 - pose[0], P.TABLE_Y_MM / 2 - pose[1])
+                    if abs(e) > 5:
+                        commande = (0.0, 0.0, math.copysign(RELOCALISATION_W, e))
+                        self.robot.envoyer(*commande)
+                        self.statut = "perdu : je tourne vers le centre de la table pour retrouver le tapis"
+                    elif parcouru < RECENTRAGE_MAX_MM and d_centre > 300.0:
+                        # Avancer lentement vers le centre (base holonome : dans n'importe quelle direction).
+                        a = math.radians(vers_centre - pose[2])
+                        commande = (RECENTRAGE_VITESSE * math.cos(a), RECENTRAGE_VITESSE * math.sin(a), 0.0)
+                        self.robot.envoyer(*commande)
+                        self.statut = f"perdu : je me rapproche du centre de la table ({parcouru:.0f} mm)"
+                    else:
+                        self.robot.arreter()
+                        self.statut = "perdu : j'attends une pose caméra (STOP pour annuler)"
+                else:
+                    if fraiche:
+                        self.recentrage = None
+                    v_max = self.controleur.v_max
+                    if not fraiche:
+                        self.controleur.v_max = min(v_max, ESTIME_VITESSE_MAX)
+                    commande, arrive = self.controleur.consigne(pose, cible, dt)
+                    self.controleur.v_max = v_max
+                    if arrive:
+                        self.robot.arreter()
+                        self.controleur.reinitialiser()
+                        with self.verrou:
+                            self.cible = None
+                        self.statut = "arrivé" + ("" if fraiche else " (position tenue à l'estime)")
+                        self.noter_arrivee(cible, pose, fraiche)
+                    else:
+                        self.robot.envoyer(*commande)
+                        self.statut = "en route" if fraiche else f"en route à l'estime ({estime[0]:.0f} mm)"
+            elif pose is not None and self.statut.startswith("en attente"):
+                self.statut = "prêt : clique sur la carte"
+            self.journaliser(t, pose, cible, commande)
+            if scenario is not None and not scenario and self.cible is None and pose is not None:
+                return
+            if self.args.duree_max and time.monotonic() - self.t_debut > self.args.duree_max:
+                print("Durée maximale atteinte.", flush=True)
+                return
+            time.sleep(max(0.0, periode - (time.monotonic() - t)))
+
+    def noter_arrivee(self, cible, pose, fraiche):
+        a = {"cible": cible, "pose_estimee": pose, "camera_a_jour": fraiche, "info": dict(self.cible_info)}
+        if self.simulation:
+            v = self.robot.pose_vraie
+            a.update(pose_vraie=v, erreur_vraie_mm=math.hypot(v[0] - cible[0], v[1] - cible[1]),
+                     erreur_cap_vraie_deg=None if cible[2] is None else abs(float(ecart_angle_deg(v[2], cible[2]))))
+        self.arrivees.append(a)
+        print("Arrivé :", json.dumps(a, ensure_ascii=False, default=lambda o: round(o, 1)), flush=True)
+
+    def journaliser(self, t, pose, cible, commande):
+        ligne = [round(t, 3)] + ([round(v, 1) for v in pose] if pose else ["", "", ""])
+        ligne += [round(v, 1) for v in cible[:2]] if cible else ["", ""]
+        ligne += [round(commande[0]), round(commande[1]), round(commande[2], 3)]
+        if self.simulation:
+            ligne += [round(v, 1) for v in self.robot.pose_vraie]
+        self.journal.append(ligne + [self.statut])
+
+    # ---------------------------------------------- ordres de la page
+    def definir_cible(self, x, y, cap=None):
+        """Cap None (simple clic) : cap le plus proche du cap actuel pour
+        lequel la caméra se localise à l'arrivée."""
+        m = MARGE_BORD_MM
+        x = min(max(float(x), m), P.TABLE_X_MM - m)
+        y = min(max(float(y), m), P.TABLE_Y_MM - m)
+        info = {"cap_auto": cap is None, "aveugle": False}
+        pose = self.estimateur.pose
+        if cap is None and pose is not None:
+            cap = pose[2]
+            if self.localisabilite is not None:
+                cap = self.localisabilite.meilleur_cap(x, y, cap)
+                if cap is None:
+                    cap = pose[2]
+        if cap is not None and self.localisabilite is not None:
+            info["aveugle"] = not self.localisabilite.ok(x, y, cap)
+        with self.verrou:
+            self.cible = (x, y, None if cap is None else float(cap))
+            self.cible_info = info
+        self.controleur.reinitialiser()
+
+    def stop(self):
+        with self.verrou:
+            self.cible = None
+        self.robot.arreter()
+        self.controleur.reinitialiser()
+        self.statut = "STOP"
+
+    def etat(self):
+        t = time.monotonic()
+        pose = self.estimateur.pose
+        age = self.estimateur.age_mesure(t)
+        with self.verrou:
+            im = self.instants_mesure
+            hz = (len(im) - 1) / (im[-1] - im[0]) if len(im) > 1 and im[-1] > im[0] else 0.0
+            f = self.derniere_fusion
+            calcul = sorted(self.calculs_ms)[len(self.calculs_ms) // 2] if self.calculs_ms else None
+            e = {"statut": self.statut, "poses_par_s": hz, "calcul_ms": calcul,
+                 "cameras": [{"nom": v.nom, "ok": v.ok, "inliers": v.inliers} for v in self.voies],
+                 "fusion": {"cameras": f.get("cameras", []),
+                            "ecart_mm": f["ecart"][0] if f.get("ecart") else None,
+                            "ecart_deg": f["ecart"][1] if f.get("ecart") else None,
+                            "desaccord": f.get("desaccord") is not None},
+                 "age_mesure_s": age, "mesure_fraiche": age is not None and age < MESURE_FRAICHE_S,
+                 "estimateur": self.args.estimateur,
+                 "incertitude": (self.estimateur.incertitude() if hasattr(self.estimateur, "incertitude")
+                                 else None),
+                 "horodatage": [(v.flux.horodatage if v.flux else self.horodatage_sim) for v in self.voies],
+                 "retard_ms": [(None if v.flux is None or v.flux.retard_median_s() is None
+                                else v.flux.retard_median_s() * 1000) for v in self.voies],
+                 "vmax": self.controleur.v_max,
+                 "trajet": [[round(p[0]), round(p[1])] for p in self.trajet[::3]],
+                 "pose": None if pose is None else {"x": pose[0], "y": pose[1], "cap": pose[2]},
+                 "estime_mm": self.estime[0],
+                 "fond_localisabilite": self.png_localisabilite is not None,
+                 "cible": None if self.cible is None else {"x": self.cible[0], "y": self.cible[1], "cap": self.cible[2],
+                                                           **self.cible_info}}
+        if self.simulation:
+            v = self.robot.pose_vraie
+            e["vraie"] = {"x": v[0], "y": v[1], "cap": v[2]}
+            e["ecart_vraie_mm"] = None if pose is None else math.hypot(v[0] - pose[0], v[1] - pose[1])
+        return e
+
+
+def resumer(pilote):
+    """Chiffres à relever après un essai (aussi écrits dans resume.json)."""
+    j = pilote.journal_cameras
+    if not j:
+        return {}
+    n = len(pilote.voies)
+    ok = np.array([[l[1 + 2 * k] for k in range(n)] for l in j], dtype=float)
+    acc = np.array([l[1 + 2 * n] for l in j], dtype=float)
+    calc = np.array([l[2 * n + 8] for l in j], dtype=float)
+    ecarts = [l[2 * n + 5] for l in j if l[2 * n + 5] != ""]
+    duree = j[-1][0] - j[0][0]
+    r = {"tours_de_localisation": len(j), "tours_par_s": round(len(j) / duree, 1) if duree > 0 else None,
+         "calcul_ms_median": round(float(np.median(calc)), 1),
+         "calcul_ms_p90": round(float(np.percentile(calc, 90)), 1),
+         "part_tours_avec_pose": round(float(acc.mean()), 3), "recalages": pilote.recalages}
+    for k, v in enumerate(pilote.voies):
+        r[f"part_reussite_{v.nom}"] = round(float(ok[:, k].mean()), 3)
+    if n > 1:
+        r["part_toutes_cameras"] = round(float((ok.sum(1) == n).mean()), 3)
+        if ecarts:
+            r["ecart_cameras_mm_median"] = round(float(np.median(ecarts)), 1)
+    return r
+
+
+def serveur(pilote, port):
+    page = open(PAGE, encoding="utf-8").read().encode()
+
+    class Gestionnaire(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def repondre(self, corps, type_contenu, code=200):
+            self.send_response(code)
+            self.send_header("Content-Type", type_contenu)
+            self.send_header("Content-Length", str(len(corps)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(corps)
+
+        def do_GET(self):
+            if self.path == "/":
+                self.repondre(page, "text/html; charset=utf-8")
+            elif self.path == "/carte.png":
+                self.repondre(pilote.png_carte, "image/png")
+            elif self.path == "/localisabilite.png" and pilote.png_localisabilite:
+                self.repondre(pilote.png_localisabilite, "image/png")
+            elif self.path == "/etat.json":
+                self.repondre(json.dumps(pilote.etat()).encode(), "application/json")
+            elif self.path.startswith("/camera/") and self.path.endswith(".mjpg"):
+                try:
+                    voie = pilote.voies[int(self.path[len("/camera/"):-len(".mjpg")])]
+                except (ValueError, IndexError):
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=image")
+                self.end_headers()
+                vu = 0
+                try:
+                    while pilote.en_marche:
+                        with pilote.cond_jpeg:
+                            pilote.cond_jpeg.wait_for(lambda: voie.numero_jpeg > vu, timeout=5)
+                            jpeg, vu = voie.jpeg, voie.numero_jpeg
+                        if jpeg:
+                            self.wfile.write(b"--image\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                             + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", 0))
+            try:
+                d = json.loads(self.rfile.read(n) or b"{}")
+            except json.JSONDecodeError:
+                d = {}
+            if self.path == "/cible" and "x" in d and "y" in d:
+                pilote.definir_cible(d["x"], d["y"], d.get("cap"))
+            elif self.path == "/stop":
+                pilote.stop()
+            elif self.path == "/couper":
+                pilote.stop()
+                pilote.robot.couper()
+                pilote.statut = "moteurs coupés"
+            elif self.path == "/vitesse" and "vmax" in d:
+                pilote.controleur.v_max = float(min(max(d["vmax"], 50), 600))
+            else:
+                self.send_error(400)
+                return
+            self.repondre(b"{}", "application/json")
+
+    srv = ThreadingHTTPServer(("0.0.0.0", port), Gestionnaire)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--simulation", action="store_true", help="robot et caméra simulés (aucun matériel)")
+    ap.add_argument("--port", default="/dev/ttyACM0", help="port série de l'Arduino")
+    ap.add_argument("--cameras-vraies", help="simulation : caméras réellement montées, si différentes de --cameras")
+    ap.add_argument("--cameras", default=CONFIG_CAMERAS,
+                    help="fichier JSON des caméras (position, inclinaison, connecteur), voir tapis/config_cameras.py")
+    ap.add_argument("--taille", default=None, help="images traitées (défaut 1152x648, 640x360 en simulation)")
+    ap.add_argument("--mise-au-point", type=float, default=1.4)
+    ap.add_argument("--exposition-us", type=int, default=4000)
+    ap.add_argument("--commande", help="remplace rpicam-vid pour toutes les caméras (tests)")
+    ap.add_argument("--depart", type=float, nargs=3, metavar=("X", "Y", "CAP"),
+                    help="pose de départ connue (sinon recherche dans toute la carte)")
+    ap.add_argument("--vmax", type=float, default=200.0, help="vitesse max de départ (mm/s)")
+    ap.add_argument("--tolerance", type=float, default=5.0, help="arrivé quand la distance à la cible est sous (mm)")
+    ap.add_argument("--port-web", type=int, default=8000)
+    ap.add_argument("--pdf", help="PDF du tapis pour une carte en couleur")
+    ap.add_argument("--localisabilite", default=CARTE_LOCALISABILITE,
+                    help="CSV de scripts/carte_localisabilite.py, calculé pour ce montage")
+    ap.add_argument("--roues", default=CHEMIN_ROUES,
+                    help="corrections des roues (scripts/calibrer_robot.py) ; « aucun » pour ne rien corriger")
+    ap.add_argument("--scenario", help="cibles enchaînées sans la page, ex. \"800,1200;1500,700,90\" (tests)")
+    ap.add_argument("--duree-max", type=float, help="arrêt automatique au bout de ce temps (s, tests)")
+    ap.add_argument("--sortie", default=os.path.join(DONNEES, "pilotage"))
+    ap.add_argument("--estimateur", choices=("kalman", "simple"), default="kalman",
+                    help="kalman : filtre qui pondère odométrie et caméras (défaut) ; simple : ancien recalage complet")
+    ap.add_argument("--sim-retard", type=float, default=0.05,
+                    help="simulation : âge d'une image à sa réception (s)")
+    ap.add_argument("--sim-horodatage", choices=("capteur", "reception"), default="capteur",
+                    help="simulation : image datée de sa prise de vue (capteur) ou de sa réception (ancien défaut)")
+    ap.add_argument("--sim-periode", type=float, default=0.06,
+                    help="simulation : durée minimale d'un tour de localisation (s ; ~0,06 sur le Pi 5)")
+    ap.add_argument("--sim-bruit", type=float, default=4.0,
+                    help="simulation : tremblement des poses caméra à 100 mm/s (mm, écart-type)")
+    ap.add_argument("--sim-aveugle", type=float, nargs=2, metavar=("DEBUT", "FIN"),
+                    help="simulation : caméras aveugles entre ces deux instants (s depuis le lancement)")
+    ap.add_argument("--sim-bruit-arret", type=float, default=0.5,
+                    help="simulation : tremblement des poses caméra à l'arrêt (mm)")
+    args = ap.parse_args()
+    if args.taille is None:
+        args.taille = "640x360" if args.simulation else "1152x648"
+    os.makedirs(args.sortie, exist_ok=True)
+    cv2.setNumThreads(2)
+
+    def sur_sigterm(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, sur_sigterm)
+    pilote = Pilote(args)
+    pilote.t_debut = time.monotonic()
+    serveur(pilote, args.port_web)
+    threading.Thread(target=pilote.boucle_localisation, daemon=True).start()
+    print(f"Page de pilotage : http://<adresse>:{args.port_web}   (Ctrl+C pour arrêter)", flush=True)
+    scenario = None
+    if args.scenario:
+        scenario = [tuple(float(v) for v in c.split(",")) + ((None,) if c.count(",") == 1 else ())
+                    for c in args.scenario.split(";")]
+    try:
+        pilote.boucle_commande(scenario)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        pilote.en_marche = False
+        pilote.robot.arreter()
+        for v in pilote.voies:
+            if v.flux is not None:
+                v.flux.arreter()
+        entete = ["t", "x_est", "y_est", "cap_est", "x_cible", "y_cible", "vx", "vy", "w"]
+        if args.simulation:
+            entete += ["x_vrai", "y_vrai", "cap_vrai"]
+        entete += ["statut"]
+        with open(os.path.join(args.sortie, "journal_pilotage.csv"), "w", newline="") as f:
+            csv.writer(f).writerows([entete] + pilote.journal)
+        with open(os.path.join(args.sortie, "arrivees.json"), "w") as f:
+            json.dump(pilote.arrivees, f, indent=1, ensure_ascii=False)
+        entete = ["t_image"]
+        for v in pilote.voies:
+            entete += [f"ok_{v.nom}", f"inliers_{v.nom}"]
+        entete += ["accepte", "x", "y", "cap", "ecart_cameras_mm", "ecart_cameras_deg", "cameras_utilisees",
+                   "calcul_ms"]
+        if args.simulation:
+            entete += ["x_vrai", "y_vrai", "cap_vrai"]
+        entete += ["innovation_mm", "mahalanobis2", "age_images_s", "horodatage", "incertitude_mm",
+                   "glissement_avance", "glissement_crabe", "glissement_rotation"]
+        with open(os.path.join(args.sortie, "journal_cameras.csv"), "w", newline="") as f:
+            csv.writer(f).writerows([entete] + pilote.journal_cameras)
+        resume = resumer(pilote)
+        with open(os.path.join(args.sortie, "resume.json"), "w") as f:
+            json.dump(resume, f, indent=1, ensure_ascii=False)
+        print("Résumé :", json.dumps(resume, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    main()

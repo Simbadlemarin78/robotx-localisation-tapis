@@ -1,0 +1,9 @@
+{
+  "mm_par_px_grille": 4.0,
+  "n_points_carte": 2095,
+  "part_carres_10cm_quasi_vides": 0.6083333333333333,
+  "points_par_carre_10cm": {
+    "mediane": 0.0,
+    "p90": 11.0
+  }
+}

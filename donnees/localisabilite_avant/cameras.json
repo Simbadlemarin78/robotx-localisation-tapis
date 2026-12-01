@@ -1,0 +1,17 @@
+{
+  "cameras": [
+    {
+      "nom": "avant",
+      "index": 0,
+      "modele": "pi_camera_3",
+      "hauteur_mm": 350,
+      "inclinaison_deg": 30,
+      "roulis_deg": 0,
+      "lacet_deg": 0,
+      "x_mm": 120,
+      "y_mm": 0,
+      "retourner": false
+    }
+  ],
+  "taille": "640x360"
+}

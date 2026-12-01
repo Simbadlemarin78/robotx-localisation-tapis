@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Données produites par le robot ou par les essais (restent sur le Pi / le PC, pas dans git)
+donnees/calibration/
+donnees/pilotage/
+donnees/resultats/
+donnees/features_carte_*.npz
+donnees/jeu/
+
+# Réglages mesurés sur le vrai robot : n'existent que sur le Pi, ne jamais les écraser
+config/roues.json
+config/historique/
+config/cameras_calibrees*.json
+
+# Divers
+*.log
+.vscode/
+.idea/
