@@ -180,6 +180,68 @@ Retard réel d'une caméra : `python -m scripts.mesurer_retard --essai donnees/c
 
 Analyser un essai (simulation ou vrai robot) : `python -m scripts.analyser_pilotage --dossier donnees/pilotage` donne, par cible, le dépassement, le recul, les demi-tours, l'erreur et la durée.
 
+## Partie simulée sur le vrai robot (02/12/2026)
+
+Le vrai robot roule sur le vrai tapis ; les **30 pierres** et le **robot
+adverse** sont **virtuels** : ils n'existent que dans le programme et sur la
+carte de la page de pilotage, comme dans un simulateur. Le robot part de sa
+salle du trône, va se placer devant les carrières, « prend » les piles (elles
+se collent à lui sur la carte) et les transporte jusqu'au château, comme dans
+la vidéo « Camelot, came et canon » (voyage 1 : la came prend une carrière du
+centre, 2 piles de chaque côté, murs B1 B2, quart de tour de la came, tours
+T1 T2, murs en diagonale D1 D2, tour T3, retour : 50 + 10 points).
+
+Règles :
+- une pierre est un obstacle infranchissable ; une pierre portée fait partie
+  du robot (sa hitbox s'ajoute à la sienne) et ne traverse aucune autre pierre ;
+- le robot adverse (violet) est infranchissable aussi ; on le déplace à la
+  souris sur la carte (molette ou boutons ↺ ↻ pour le tourner) ;
+- hitbox de notre robot : rectangle 230 x 340 mm (robot v2 « en H »), piles
+  tenues aux emplacements du robot v2 (`config/jeu.json`, `jeu/monde.py`).
+
+Comment le robot s'y prend : pour chaque action, il calcule les poses
+possibles (souvent 2, ou 8 pour une tour), garde celles où rien ne se touche,
+cherche le chemin le plus court (A* en x, y, cap ; translations et rotations
+sur place seulement, ce que la base mecanum fait exactement), arrive en ligne
+droite sur les 200 derniers mm, prend ou pose, et recule. Une **garde**
+vérifie chaque consigne 50 fois par seconde avant de l'envoyer à l'Arduino :
+si le robot allait toucher une pierre ou s'approcher à moins de 60 mm de
+l'adversaire, il freine (évitement). Si l'adversaire coupe le chemin, le
+robot en cherche un autre ; s'il bloque l'action, le robot fait d'abord
+l'action suivante possible, sinon il attend (et abandonne l'action au bout de 30 s).
+
+[PC] Sans robot (caméras et robot simulés), puis http://localhost:8000 :
+```
+python -m scripts.piloter --simulation --depart 250 1000 0 --jeu jaune --vmax 300
+```
+[PC] Partie en accéléré, sans caméra (vérifie qu'aucune pierre ne se touche, dessine `donnees/jeu/partie_jaune.png`) :
+```
+python -m scripts.simuler_partie
+python -m scripts.simuler_partie --couleur bleu --adversaire 1150 1000 0
+```
+[Pi] Sur le vrai robot (**LE ROBOT BOUGE** : main sur l'interrupteur des moteurs),
+robot posé au centre de la salle du trône jaune, face au côté bleu, puis
+http://172.20.10.7:8000 et bouton « Démarrer » :
+```
+python3 -m scripts.piloter --port /dev/ttyACM0 --depart 250 1000 0 --jeu jaune --vmax 200
+```
+Sur la page : « Démarrer », « Pause » (ou STOP), « Remettre les pierres »,
+couleur, durée (sans limite, ou match de 100 s : retour forcé à la salle du
+trône avant la fin), case « Robot adverse sur la table ». Hors match, un clic
+sur la carte envoie le robot en contournant les pierres. À la fin,
+`donnees/pilotage/partie.json` contient les événements et le score.
+
+| Fichier | Rôle |
+|---|---|
+| `jeu/geometrie.py` | rectangles orientés, chevauchement (axes séparateurs) |
+| `jeu/table2027.py` | plan de la table 2027 : carrières, zones de construction, salles du trône |
+| `jeu/monde.py` | pierres, hitbox du robot et de ses piles, adversaire, score |
+| `jeu/planificateur.py` | chemins sans collision du robot chargé (A* en x, y, cap) |
+| `jeu/strategie.py` | le voyage 1 de la vidéo, poses de prise et de pose |
+| `jeu/partie.py` | déroulement du match, évitement, garde ; pilote parfait pour les essais |
+| `scripts/simuler_partie.py` | partie en accéléré sans caméra, image du résultat |
+| `config/jeu.json` | dimensions du robot et de l'adversaire, marges |
+
 ## Calibrer un nouveau robot en une commande
 
 Robot posé au centre de la table (1500, 1000), avant vers le côté bleu, à 10 cm et 10° près, 60 cm libres devant, main sur l'interrupteur des moteurs. Sur le Pi :
