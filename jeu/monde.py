@@ -12,7 +12,9 @@ Règles de collision (demandées par Jean) :
 Notre robot (config/jeu.json, valeurs par défaut ci-dessous) : le robot v2
 « en H » de contexte/docs/robot-v2-2027.md. Robot nu 340 x 230 mm (230 dans
 le sens de la marche : plaque haute jusqu'à y = 110 mm devant, la pile de
-la came de 130 à 240 mm). Piles tenues (320 x 110) :
+la came de 130 à 240 mm). Vérifié dans Fusion (Plateforme/Robot V2 2027
+Technique.f3d, boîtes englobantes des corps) : corps de x -170 à 170 et de
+y -115 à 115 mm, piles comprises 560 x 660 mm. Piles tenues (320 x 110) :
   - avant (la came) : une pile couchée en travers, devant, de X = 130 à 240 ;
   - 4 piles de côté (« côtés murs »), le long du robot, tenues par leur bout
     intérieur : de X = ±10 à ±330, de Y = ±170 à ±280 (encombrement chargé

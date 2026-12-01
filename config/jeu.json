@@ -1,7 +1,7 @@
 {
   "_commentaire": "Partie simulée (jeu/). Dimensions en mm, repère du robot : X vers l'avant, Y vers la gauche. Une clé absente reprend la valeur par défaut de jeu/monde.py.",
   "robot": {
-    "_source": "Robot v2 « en H » (contexte/docs/robot-v2-2027.md) : robot nu 340 x 230 mm, 230 dans le sens de la marche.",
+    "_source": "Robot v2 « en H » : corps du robot (pierres exclues) de x -170 à 170 mm et y -115 à 115 mm dans Plateforme/Robot V2 2027 Technique.f3d (lu le 02/12/2026), soit 340 x 230 mm, 230 dans le sens de la marche ; avec les piles : 560 x 660.",
     "long_mm": 230,
     "larg_mm": 340
   },
