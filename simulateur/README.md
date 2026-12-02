@@ -20,6 +20,7 @@ node simulateur/jouer.cjs rejouer rapport.json
 | `jouer.cjs` | joue ou rejoue un match sans page |
 | `verifier.py` | compare `moteur.js` au code du robot |
 | `banc_niveaux.cjs`, `bancs/` | banc gradué : 100 matchs en 5 niveaux, du plus facile au plus dur, et les résultats gardés pour chaque version |
+| `arrets.cjs` | pourquoi le robot est arrêté : rejoue les matchs du banc gradué et classe chaque arrêt de plus de 3 s par cause |
 | `banc.cjs` | premier banc : 102 matchs par sorte d'adversaire (aucun, garé, au hasard, vient gêner) |
 | `retours/` | les matchs de Jean (rejouables), pour vérifier qu'une faille corrigée le reste |
 
@@ -64,8 +65,9 @@ Ce que le banc mesure :
 | Colonne | Sens |
 |---|---|
 | points | moyenne des points du niveau |
-| à l'arrêt | temps moyen par match où notre robot ne bouge pas, en ne comptant que les arrêts de plus de 3 s (prendre ou poser dure moins de 1 s) |
-| coincé | nombre de matchs avec un arrêt de plus de 10 s |
+| à l'arrêt | temps moyen par match où notre robot ne bouge pas, hors de sa salle du trône, en ne comptant que les arrêts de plus de 3 s (prendre ou poser dure moins de 1 s) |
+| à la maison | le même temps pour les arrêts dans la salle du trône : le robot y est rentré attendre, ses 10 points de retour sont à l'abri |
+| coincé | nombre de matchs avec un arrêt de plus de 10 s hors de la salle du trône |
 | rentré | nombre de matchs finis dans la salle du trône |
 | touche adv. | notre robot touche l'adversaire par son propre mouvement |
 | pierre | notre robot touche une pierre ou le bord |
@@ -74,20 +76,24 @@ Ce que le banc mesure :
 
 ### Étape 8 puis étape 9 (02/12/2026)
 
-| Niveau | Points | À l'arrêt par match | Coincé (sur 20) | Rentré (sur 20) |
-|---|---|---|---|---|
-| 1. reste chez lui | 60,0 puis **89,0** | 0 s puis 0 s | 0 puis 0 | 20 puis 20 |
-| 2. s'avance jusqu'au milieu | 59,7 puis **83,9** | 0 s puis 3 s | 0 puis 1 | 20 puis 19 |
-| 3. traverse toute la table | 34,2 puis **53,1** | 20 s puis 17 s | 10 puis 9 | 9 puis 14 |
-| 4. vient nous gêner | 33,0 puis **47,6** | 27 s puis 28 s | 15 puis 13 | 11 puis 12 |
-| 5. se gare dans notre zone | 19,6 puis **35,4** | 45 s puis 45 s | 18 puis 20 | 10 puis 2 |
-| **Les 100 matchs** | 41,3 puis **61,8** | 18 s puis 18 s | 43 puis 43 | 70 puis 67 |
-| Les 3 matchs de Jean | 34,7 puis 29,0 | 24 s puis 50 s | 2 puis 3 (sur 3) | 3 puis 0 (sur 3) |
+| Niveau | Points | À l'arrêt, dehors | À l'arrêt, à la maison | Coincé (sur 20) | Rentré (sur 20) |
+|---|---|---|---|---|---|
+| 1. reste chez lui | 60,0 puis **89,0** | 0 s puis 0 s | 0 s puis 0 s | 0 puis 0 | 20 puis 20 |
+| 2. s'avance jusqu'au milieu | 59,7 puis **83,9** | 0 s puis 3 s | 0 s puis 0 s | 0 puis 1 | 20 puis 19 |
+| 3. traverse toute la table | 34,2 puis **53,1** | 19 s puis 17 s | 1 s puis 0 s | 9 puis 9 | 9 puis 14 |
+| 4. vient nous gêner | 33,0 puis **47,6** | 24 s puis 26 s | 4 s puis 2 s | 12 puis 11 | 11 puis 12 |
+| 5. se gare dans notre zone | 19,6 puis **35,4** | 32 s puis 42 s | 13 s puis 3 s | 11 puis 18 | 10 puis 2 |
+| **Les 100 matchs** | 41,3 puis **61,8** | 15 s puis 18 s | 3 s puis 1 s | 32 puis 39 | 70 puis 67 |
+| Les 3 matchs de Jean | 34,7 puis 29,0 | 7 s puis 50 s | 18 s puis 0 s | 0 puis 3 (sur 3) | 3 puis 0 (sur 3) |
 
 - **Points : mieux à tous les niveaux.** Match par match, l'étape 9 fait mieux
   dans 88 matchs sur 100, pareil dans 1, moins bien dans 11.
-- **Temps à l'arrêt : aucun progrès.** Dès que l'adversaire vient de notre
-  côté, le robot reste arrêté 17 à 45 s par match, comme à l'étape 8.
+- **Temps à l'arrêt : moins bien quand l'adversaire se gare chez nous.** En
+  tout (dehors et à la maison), le robot reste arrêté aussi longtemps qu'à
+  l'étape 8 : 17 à 45 s par match aux niveaux 3 à 5. Mais l'étape 8 rentrait
+  attendre dans sa salle du trône, et l'étape 9 reste bloquée dehors : au
+  niveau 5, 32 s puis 42 s par match, 11 matchs coincés puis 18 ; dans les
+  3 matchs de Jean, 7 s puis 50 s.
 - **Retour à la maison : moins bien au niveau 5** (10 matchs sur 20, puis 2).
   Chargé de 15 pierres, le robot ne passe plus quand l'adversaire est garé
   devant la porte.
@@ -114,12 +120,48 @@ mêmes points. Mesuré sur l'étape 9, 3 tirages :
 | 5 | 35,4 / 32,6 / 36,0 |
 | Les 100 matchs | 61,8 / 61,7 / 61,7 |
 
-Le temps à l'arrêt sur les 100 matchs a donné 18,5 / 18,0 / 18,4 s, le nombre
-de fois où notre robot touche l'adversaire 22 / 12 / 24.
+Le temps à l'arrêt hors de la salle du trône a donné 17,6 / 17,2 / 16,9 s sur
+les 100 matchs (39 / 40 / 38 matchs coincés), mais 25,9 / 20,3 / 28,2 s sur le
+seul niveau 4. Le nombre de fois où notre robot touche l'adversaire :
+22 / 12 / 24.
 
-Règle pratique : sur un seul niveau, un écart de moins de 7 points ne prouve
-rien. Sur les 100 matchs, un écart de plus de 2 points est un vrai changement.
-Dans le doute, rejouer les deux versions avec `--graine 1000`.
+Règle pratique : sur un seul niveau, un écart de moins de 7 points ou de moins
+de 8 s à l'arrêt ne prouve rien. Sur les 100 matchs, un écart de plus de
+2 points ou de plus de 1 s à l'arrêt est un vrai changement. Dans le doute,
+rejouer les deux versions avec `--graine 1000`.
+
+### Pourquoi le robot est-il arrêté ?
+
+`arrets.cjs` rejoue les matchs des niveaux 3 à 5 et range chaque arrêt de plus
+de 3 s d'après ce que le robot disait à ce moment-là.
+
+[PC] Le temps arrêté par cause (4 à 5 minutes) :
+
+```
+node simulateur/arrets.cjs
+```
+
+[PC] Un niveau, avec la liste des arrêts de chaque match (où est le robot, ce
+qu'il porte, où est l'adversaire) :
+
+```
+node simulateur/arrets.cjs --niveau 5 -v
+```
+
+[PC] Un seul match, avec le journal du robot (ici le niveau 5, match 7) :
+
+```
+node simulateur/arrets.cjs --match 5 7
+```
+
+À l'étape 9, sur les 60 matchs des niveaux 3 à 5 (1796 s à l'arrêt) :
+
+| Ce que dit le robot | Temps | Ce qui se passe |
+|---|---|---|
+| « aucune action possible » | 1591 s | l'adversaire est garé sur ce qui reste à construire, ou collé au robot ; chargé, le robot ne passe pas non plus la porte pour rentrer |
+| « l'adversaire barre mon recul » | 166 s | après une pose, le robot doit reculer, et l'adversaire est juste derrière |
+| il s'écarte de l'adversaire | 28 s | |
+| évitement | 11 s | |
 
 Le banc joue avec `moteur.js`. Le code Python du robot prend les mêmes
 décisions tant que la comparaison ci-dessous passe.

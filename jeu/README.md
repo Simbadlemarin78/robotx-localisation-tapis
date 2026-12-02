@@ -156,26 +156,30 @@ l'adversaire. C'est la mesure à refaire à chaque amélioration
 (`node simulateur/banc_niveaux.cjs`, expliqué dans `simulateur/README.md`).
 Étape 8 puis étape 9 :
 
-| Niveau | Points | À l'arrêt par match | Rentré (sur 20) |
-|---|---|---|---|
-| 1. il reste chez lui | 60,0 puis 89,0 | 0 s puis 0 s | 20 puis 20 |
-| 2. il s'avance jusqu'au milieu | 59,7 puis 83,9 | 0 s puis 3 s | 20 puis 19 |
-| 3. il traverse toute la table | 34,2 puis 53,1 | 20 s puis 17 s | 9 puis 14 |
-| 4. il vient nous gêner devant notre château | 33,0 puis 47,6 | 27 s puis 28 s | 11 puis 12 |
-| 5. il se gare dans notre zone | 19,6 puis 35,4 | 45 s puis 45 s | 10 puis 2 |
-| Les 100 matchs | 41,3 puis 61,8 | 18 s puis 18 s | 70 puis 67 |
+| Niveau | Points | À l'arrêt, dehors | À l'arrêt, à la maison | Rentré (sur 20) |
+|---|---|---|---|---|
+| 1. il reste chez lui | 60,0 puis 89,0 | 0 s puis 0 s | 0 s puis 0 s | 20 puis 20 |
+| 2. il s'avance jusqu'au milieu | 59,7 puis 83,9 | 0 s puis 3 s | 0 s puis 0 s | 20 puis 19 |
+| 3. il traverse toute la table | 34,2 puis 53,1 | 19 s puis 17 s | 1 s puis 0 s | 9 puis 14 |
+| 4. il vient nous gêner devant notre château | 33,0 puis 47,6 | 24 s puis 26 s | 4 s puis 2 s | 11 puis 12 |
+| 5. il se gare dans notre zone | 19,6 puis 35,4 | 32 s puis 42 s | 13 s puis 3 s | 10 puis 2 |
+| Les 100 matchs | 41,3 puis 61,8 | 15 s puis 18 s | 3 s puis 1 s | 70 puis 67 |
 
-« À l'arrêt » ne compte que les arrêts de plus de 3 s. Les points montent à
-tous les niveaux (88 matchs sur 100 font mieux, 11 font moins bien). Le temps
-à l'arrêt ne baisse pas.
+« À l'arrêt » ne compte que les arrêts de plus de 3 s, par match ; « dehors »
+veut dire hors de la salle du trône. Les points montent à tous les niveaux
+(88 matchs sur 100 font mieux, 11 font moins bien). Le temps à l'arrêt ne
+baisse pas, et le robot attend plus souvent dehors qu'à l'étape 8.
 
 ## Limites connues
 
-- **Le robot s'arrête autant qu'à l'étape 8.** Sur le banc gradué, dès que
-  l'adversaire vient de notre côté (niveaux 3 à 5), le robot reste arrêté 17 à
-  45 s par match, et 43 matchs sur 100 ont un arrêt de plus de 10 s, comme
-  avant. Au niveau 5 (adversaire garé dans notre zone), il ne rentre que dans
-  2 matchs sur 20, contre 10 à l'étape 8.
+- **Le robot s'arrête autant qu'à l'étape 8, et plus souvent dehors.** Sur le
+  banc gradué, dès que l'adversaire vient de notre côté (niveaux 3 à 5), le
+  robot reste arrêté 17 à 45 s par match, comme avant. Mais l'étape 8 rentrait
+  attendre dans sa salle du trône ; chargée de 15 pierres, l'étape 9 ne passe
+  plus la porte et reste bloquée dehors : 39 matchs sur 100 ont un arrêt de
+  plus de 10 s hors de la salle du trône, contre 32. Au niveau 5 (adversaire
+  garé dans notre zone), le robot ne rentre que dans 2 matchs sur 20, contre
+  10 à l'étape 8.
 - **Adversaire garé dans notre porte ou juste devant.** Le robot chargé
   mesure jusqu'à 660 x 560 mm : il ne passe plus. Il pose ce qu'il peut, puis
   il attend, parfois sans pouvoir rentrer. C'est le cas des matchs 1 et 2 de
