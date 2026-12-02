@@ -14,7 +14,7 @@ if (a === 'rejouer') {
   for (const [e, c] of o.piles || []) m.prendre(e, m.carriere(c).map(q => q.id), [1000, 1000, 0]);
   if (o.adversaire) m.adversaire = M.rect(o.adversaire[0], o.adversaire[1], 300, 300, o.adversaire[2]);
   p.lire(m);
-  process.stdout.write(Buffer.from(p.cartes(30, [], o.adversaire ? 70 : null)).toString('base64'));
+  process.stdout.write(Buffer.from(p.cartes(30, [], o.adversaire ? 40 : null)).toString('base64'));
 } else {
   const o = JSON.parse(a), m = new M.Match(o), t0 = Date.now(), traj = [];
   const note = () => { if (o.trajectoire) traj.push(m.adv.base.pose); };

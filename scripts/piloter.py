@@ -34,10 +34,14 @@ Ce qui tourne en parallèle :
     localisabilité, scripts/carte_localisabilite.py) ;
   - page web : carte, robot, cible, images des caméras, bouton STOP ;
   - partie simulée (--jeu jaune|bleu, dossier jeu/) : pierres et robot
-    adverse virtuels sur la carte, le robot joue le voyage 1 de la vidéo
-    « Camelot, came et canon » sans jamais traverser une pierre ni
-    l'adversaire (que l'on déplace à la souris sur la page). Une garde
-    vérifie chaque consigne avant de l'envoyer à l'Arduino.
+    adverse virtuels sur la carte, le robot construit tout le château (19
+    pierres, 89 points avec le retour) sans jamais traverser une pierre ni
+    l'adversaire (que l'on déplace à la souris sur la page). La partie
+    donne des chemins entiers, que le robot suit sans s'arrêter aux points
+    de passage (tapis/pilotage.py, ConduiteChemin) ; une garde vérifie
+    chaque consigne avant de l'envoyer à l'Arduino. Le château complet en
+    moins de 100 s demande la vitesse max à 600 mm/s (--vmax 600, ou le
+    curseur de la page).
 Sans consigne (pas de cible, STOP, programme arrêté), l'Arduino freine seul
 au bout de 200 ms et coupe les moteurs au bout de 2 s.
 
@@ -57,6 +61,7 @@ import os
 import random
 import shlex
 import signal
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -73,7 +78,7 @@ from tapis.fusion import composer, ecart_poses, fusionner, inverser
 from tapis.kalman import FiltreKalman, bruit_mesure
 from tapis.localisabilite import CarteLocalisabilite
 from tapis.localisation import Localisateur
-from tapis.pilotage import AllerAuPoint, EstimateurPose, LiaisonArduino, RobotSimule
+from tapis.pilotage import AllerAuPoint, ConduiteChemin, EstimateurPose, LiaisonArduino, RobotSimule
 from tapis.reperes import ecart_angle_deg
 from tapis.roues import CHEMIN_ROUES, RouesCorrigees, charger_roues
 from tapis.suivi import INLIERS_MIN_RECHERCHE_GLOBALE, SAUT_MAX_DEG, SAUT_MAX_MM
@@ -145,9 +150,6 @@ class Pilote:
         self.en_marche = True
         self.cible = None              # (x, y, cap ou None)
         self.partie = None             # partie simulée (jeu/partie.py), avec --jeu
-        self.numero_cible = 0          # numéros des cibles : arrivée ou annulation, pour la partie
-        self.numero_arrive = 0
-        self.numero_annule = 0
         self.cible_info = {}           # cap choisi automatiquement ? caméra aveugle à l'arrivée ?
         self.estime = [0.0, 0.0]       # mm et degrés parcourus depuis la dernière pose caméra
         self.statut = "en attente d'une première pose"
@@ -179,6 +181,11 @@ class Pilote:
         self.tours_perdu = 0
         self.recentrage = None         # pose (estimée) où le robot a commencé à se recentrer
         self.controleur = AllerAuPoint(v_max=args.vmax, tol_mm=args.tolerance)
+        # Avec la partie simulée : elle donne des chemins entiers à self.conduite, que la boucle de
+        # commande suit (sans partie : une cible à la fois, en ligne droite, avec self.controleur).
+        self.conduite = ConduiteChemin(v_max=args.vmax)
+        self.perdu = False             # le robot ne sait plus où il est : il se recentre
+        self.recalages_vus = 0
         self.depart = tuple(args.depart) if args.depart else None
         self.localisabilite, self.png_localisabilite = None, None
         if args.localisabilite and os.path.exists(args.localisabilite):
@@ -413,20 +420,34 @@ class Pilote:
             self.estimateur.predire(t, vx, vy, w)
             pose = self.estimateur.pose
             age = self.estimateur.age_mesure(t)
+            self.conduite.vitesse_mm_s = math.hypot(vx, vy)
 
             with self.verrou:
                 cible = self.cible
                 self.estime[0] += math.hypot(vx, vy) * dt
                 self.estime[1] += abs(math.degrees(w)) * dt
                 estime = list(self.estime)
-            if scenario and cible is None and pose is not None:
+            partie = self.partie
+            en_partie = partie is not None and partie.etat == "en_cours"
+            if scenario and cible is None and not en_partie and pose is not None:
                 self.definir_cible(*scenario.pop(0))
                 cible = self.cible
+                en_partie = partie is not None and partie.etat == "en_cours"
+            if partie is not None and self.recalages != self.recalages_vus:
+                self.recalages_vus = self.recalages
+                partie.chemin_a_revoir()             # la position a sauté : le chemin ne part plus d'ici
+            # Avec la partie simulée, le robot suit le chemin entier qu'elle lui a donné.
+            chemin = partie is not None and (self.conduite.actif() or (self.perdu and en_partie))
             commande = (0.0, 0.0, 0.0)
-            if cible is not None and pose is not None:
+            if (cible is not None or chemin) and pose is not None:
                 fraiche = age is not None and age < MESURE_FRAICHE_S
                 if not fraiche and (estime[0] > ESTIME_DISTANCE_MAX_MM or estime[1] > ESTIME_ROTATION_MAX_DEG):
                     # Perdu : tourner sur place vers le centre de la table, puis attendre une pose.
+                    if not self.perdu:
+                        self.perdu = True
+                        self.conduite.freiner()
+                        if partie is not None:
+                            partie.signaler_perdu(True)      # elle laisse son chemin et attend
                     self.controleur.reinitialiser()
                     # Cap du robot pour lequel une caméra regarde le centre : on prend la
                     # caméra qui demande de tourner le moins.
@@ -439,13 +460,13 @@ class Pilote:
                     d_centre = math.hypot(P.TABLE_X_MM / 2 - pose[0], P.TABLE_Y_MM / 2 - pose[1])
                     if abs(e) > 5:
                         commande = (0.0, 0.0, math.copysign(RELOCALISATION_W, e))
-                        commande = self.envoyer_garde(pose, commande)
+                        commande = self.envoyer_garde(pose, commande, hors_chemin=True)
                         self.statut = "perdu : je tourne vers le centre de la table pour retrouver le tapis"
                     elif parcouru < RECENTRAGE_MAX_MM and d_centre > 300.0:
                         # Avancer lentement vers le centre (base holonome : dans n'importe quelle direction).
                         a = math.radians(vers_centre - pose[2])
                         commande = (RECENTRAGE_VITESSE * math.cos(a), RECENTRAGE_VITESSE * math.sin(a), 0.0)
-                        commande = self.envoyer_garde(pose, commande)
+                        commande = self.envoyer_garde(pose, commande, hors_chemin=True)
                         self.statut = f"perdu : je me rapproche du centre de la table ({parcouru:.0f} mm)"
                     else:
                         self.robot.arreter()
@@ -453,26 +474,33 @@ class Pilote:
                 else:
                     if fraiche:
                         self.recentrage = None
-                    v_max = self.controleur.v_max
-                    if not fraiche:
-                        self.controleur.v_max = min(v_max, ESTIME_VITESSE_MAX)
-                    commande, arrive = self.controleur.consigne(pose, cible, dt)
-                    self.controleur.v_max = v_max
-                    if arrive:
+                    if self.perdu:
+                        self.perdu = False
                         self.robot.arreter()
-                        self.controleur.reinitialiser()
-                        with self.verrou:
-                            self.cible = None
-                            self.numero_arrive = self.numero_cible
-                        self.statut = "arrivé" + ("" if fraiche else " (position tenue à l'estime)")
-                        self.noter_arrivee(cible, pose, fraiche)
+                        if partie is not None:
+                            partie.signaler_perdu(False)     # elle repart de là où le robot s'est retrouvé
+                    if chemin:
+                        commande = self.suivre_chemin(pose, dt, t, fraiche, estime)
                     else:
-                        self.statut = "en route" if fraiche else f"en route à l'estime ({estime[0]:.0f} mm)"
-                        commande = self.envoyer_garde(pose, commande)
+                        v_max = self.controleur.v_max
+                        if not fraiche:
+                            self.controleur.v_max = min(v_max, ESTIME_VITESSE_MAX)
+                        commande, arrive = self.controleur.consigne(pose, cible, dt)
+                        self.controleur.v_max = v_max
+                        if arrive:
+                            self.robot.arreter()
+                            self.controleur.reinitialiser()
+                            with self.verrou:
+                                self.cible = None
+                            self.statut = "arrivé" + ("" if fraiche else " (position tenue à l'estime)")
+                            self.noter_arrivee(cible, pose, fraiche)
+                        else:
+                            self.statut = "en route" if fraiche else f"en route à l'estime ({estime[0]:.0f} mm)"
+                            commande = self.envoyer_garde(pose, commande)
             elif pose is not None and self.statut.startswith("en attente"):
                 self.statut = "prêt : clique sur la carte"
-            self.journaliser(t, pose, cible, commande)
-            if scenario is not None and not scenario and self.cible is None and pose is not None:
+                self.journaliser(t, pose, cible or self.conduite.fin, commande)
+            if scenario is not None and not scenario and self.cible is None and not en_partie and pose is not None:
                 return
             if self.partie is not None and self.args.demarrer_partie:
                 if self.partie.etat == "pret" and pose is not None and self.partie.t0 is None:
@@ -485,32 +513,45 @@ class Pilote:
                 return
             time.sleep(max(0.0, periode - (time.monotonic() - t)))
 
-    def envoyer_garde(self, pose, commande):
+    def suivre_chemin(self, pose, dt, t, fraiche, estime):
+        """Partie simulée : la consigne qui fait suivre au robot le chemin
+        entier donné par jeu/partie.py, passée par la garde. Jamais plus vite
+        que le curseur de la page, et lentement tant que la position n'est
+        tenue que par les pas moteurs (caméras aveugles)."""
+        v_max = self.controleur.v_max
+        self.conduite.suivi.plafond = v_max if fraiche else min(v_max, ESTIME_VITESSE_MAX)
+        commande, etat = self.conduite.consigne(pose, dt, t)
+        if etat == "en_route":
+            self.statut = "en route" if fraiche else f"en route à l'estime ({estime[0]:.0f} mm)"
+            return self.envoyer_garde(pose, commande)
+        if etat is not None:
+            # Un geste est en cours, le robot attend la suite de son chemin, ou il est arrivé : à l'arrêt.
+            self.robot.arreter()
+            if etat == "arrive":
+                self.statut = "arrivé" + ("" if fraiche else " (position tenue à l'estime)")
+        return (0.0, 0.0, 0.0)
+
+    def envoyer_garde(self, pose, commande, hors_chemin=False):
         """Envoie la consigne à l'Arduino, sauf si la partie simulée la refuse
-        (le robot toucherait une pierre virtuelle ou l'adversaire) : alors
-        freinage, et le régulateur repartira de zéro."""
+        (le robot toucherait une pierre virtuelle ou l'adversaire, ou le match
+        est fini) : alors freinage, et le régulateur repartira de zéro.
+        hors_chemin : la consigne ne suit pas le chemin de la partie (robot
+        perdu qui se recentre)."""
         if self.partie is not None:
-            ok, raison = self.partie.mouvement_autorise(pose, commande)
+            ok, raison = self.partie.mouvement_autorise(pose, commande, hors_chemin=hors_chemin)
             if not ok:
                 self.robot.arreter()
                 self.controleur.reinitialiser()
+                self.conduite.freiner()
                 self.statut = f"évitement : {raison}"
                 return (0.0, 0.0, 0.0)
         self.robot.envoyer(*commande)
         return commande
 
     # ------------------------------------- interface pour jeu/partie.py
+    # La partie donne ses chemins à self.conduite et y lit où en est le robot.
     def pose_actuelle(self):
         return self.estimateur.pose
-
-    def aller(self, x, y, cap, tol_mm=None, tol_deg=None):
-        return self.definir_cible(x, y, cap, tolerances=(tol_mm, tol_deg), depuis_partie=True)
-
-    def etat_cible(self, numero):
-        with self.verrou:
-            if self.numero_annule >= numero:
-                return "annule"
-            return "arrive" if self.numero_arrive >= numero else "en_route"
 
     def vitesse_max(self):
         return self.controleur.v_max
@@ -536,14 +577,13 @@ class Pilote:
         self.journal.append(ligne + [self.statut])
 
     # ---------------------------------------------- ordres de la page
-    def definir_cible(self, x, y, cap=None, tolerances=None, depuis_partie=False):
+    def definir_cible(self, x, y, cap=None):
         """Cap None (simple clic) : cap le plus proche du cap actuel pour
         lequel la caméra se localise à l'arrivée. Avec la partie simulée, un
-        clic de la page passe par elle (chemin qui évite les pierres).
-        Renvoie le numéro de la cible."""
-        if self.partie is not None and not depuis_partie:
+        clic de la page passe par elle (chemin qui évite les pierres)."""
+        if self.partie is not None:
             self.partie.aller_vers(x, y, cap)
-            return None
+            return
         m = MARGE_BORD_MM
         x = min(max(float(x), m), P.TABLE_X_MM - m)
         y = min(max(float(y), m), P.TABLE_Y_MM - m)
@@ -557,16 +597,10 @@ class Pilote:
                     cap = pose[2]
         if cap is not None and self.localisabilite is not None:
             info["aveugle"] = not self.localisabilite.ok(x, y, cap)
-        tol_mm, tol_deg = tolerances or (None, None)
-        self.controleur.tol_mm = self.args.tolerance if tol_mm is None else float(tol_mm)
-        self.controleur.tol_deg = 2.0 if tol_deg is None else float(tol_deg)
         with self.verrou:
             self.cible = (x, y, None if cap is None else float(cap))
             self.cible_info = info
-            self.numero_cible += 1
-            numero = self.numero_cible
         self.controleur.reinitialiser()
-        return numero
 
     def stop(self):
         """Bouton STOP de la page (met aussi la partie en pause)."""
@@ -577,7 +611,7 @@ class Pilote:
     def _arreter(self, statut):
         with self.verrou:
             self.cible = None
-            self.numero_annule = self.numero_cible
+        self.conduite.annuler()
         self.robot.arreter()
         self.controleur.reinitialiser()
         self.statut = statut
@@ -710,18 +744,19 @@ def serveur(pilote, port):
                 pilote.statut = "moteurs coupés"
             elif self.path == "/vitesse" and "vmax" in d:
                 pilote.controleur.v_max = float(min(max(d["vmax"], 50), 600))
+                pilote.conduite.suivi.v_max = pilote.controleur.v_max
             elif self.path == "/jeu" and pilote.partie is not None and "action" in d:
                 p = pilote.partie
                 if d["action"] == "demarrer":
                     p.demarrer(d.get("couleur"), d.get("duree_match"))
                 elif d["action"] == "pause":
+                    p.pause()                      # d'abord la partie : elle note où en était le robot
                     pilote._arreter("partie en pause")
-                    p.pause()
                 elif d["action"] == "reprendre":
                     p.reprendre()
                 elif d["action"] == "reinitialiser":
-                    pilote._arreter("partie réinitialisée")
                     p.reinitialiser(d.get("couleur"))
+                    pilote._arreter("partie réinitialisée")
             elif self.path == "/adversaire" and pilote.partie is not None:
                 if d.get("present", True) and "x" in d and "y" in d:
                     pilote.partie.placer_adversaire(d["x"], d["y"], d.get("cap", 0.0), True)
@@ -799,6 +834,9 @@ def main():
         from jeu.partie import Partie
         cfg = charger_config(args.config_jeu or CHEMIN_CONFIG)
         pilote.partie = Partie(pilote, args.jeu, cfg, duree_match=args.duree_match)
+        # La partie calcule ses chemins en Python pendant que la boucle de commande tourne. Python passe
+        # la main d'un fil à l'autre toutes les 5 ms ; 1 ms ici, pour que les consignes partent à l'heure.
+        sys.setswitchinterval(0.001)
         threading.Thread(target=pilote.partie.boucle, daemon=True).start()
         r = cfg["robot"]
         print(f"Partie simulée ({args.jeu}) : robot {r['long_mm']:.0f} x {r['larg_mm']:.0f} mm, "

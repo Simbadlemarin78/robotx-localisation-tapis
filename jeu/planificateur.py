@@ -1,12 +1,14 @@
 """
 Chemins sans collision pour le robot, chargé ou non.
 
-La base mecanum se déplace dans toutes les directions sans tourner : un
-chemin est une suite de TRANSLATIONS (cap fixe) et de ROTATIONS SUR PLACE.
-On ne mélange jamais les deux sur un même tronçon : ce qu'on vérifie est
-exactement ce que le robot balaie (le régulateur AllerAuPoint ne fait pas
-tourner le robot quand la cible a son cap actuel, et ne le déplace pas
-quand la cible est sa position actuelle).
+La base mecanum se déplace dans toutes les directions sans tourner : le
+chemin cherché est une suite de TRANSLATIONS (cap fixe) et de ROTATIONS SUR
+PLACE. Ensuite (`fluide`), chaque rotation sur place est étalée, quand rien
+ne gêne, sur les lignes droites voisines : le robot tourne en roulant, cap
+proportionnel à l'avancement. Dans tous les cas, ce qu'on vérifie est
+exactement ce que le robot balaie : chaque tronçon interpole la position et
+le cap ensemble, et le pilote (tapis/pilotage.py, SuiviChemin) fait de même.
+`virages` dit de combien le robot peut couper chaque coin sans rien toucher.
 
 Méthode : A* (recherche du plus court chemin) dans l'espace (x, y, cap) :
 - grille de 20 mm sur la table, caps tous les 7,5° (48 caps) ;
@@ -37,6 +39,8 @@ import numpy as np
 from . import table2027 as T
 
 BORD_CENTRE_MM = 150.0     # comme scripts/piloter.py (MARGE_BORD_MM) : pas de cible plus près du bord
+MARGE_ROTATION_MM = 15.0   # écart aux pierres pour tourner sur place au départ d'un chemin
+ETALE_MM_PAR_RAD = 1440.0  # au-delà, étaler une rotation ne fait plus gagner de vitesse : 600² / 250
 
 
 def ecart_cap(a, b):
@@ -46,6 +50,11 @@ def ecart_cap(a, b):
 
 def interpoler(p0, p1, k):
     return (p0[0] + k * (p1[0] - p0[0]), p0[1] + k * (p1[1] - p0[1]), p0[2] + k * ecart_cap(p1[2], p0[2]))
+
+
+def _rad(a):
+    """Degrés -> radians, calculé comme dans moteur.js (mêmes coûts, mêmes cases)."""
+    return a * math.pi / 180
 
 
 class Chemin(list):
@@ -76,8 +85,8 @@ class Planificateur:
         """Les pierres ou l'adversaire ont pu bouger depuis le dernier calcul."""
         self._obstacles_vus = {}
         self._parts_vues = self.monde.empreinte_robot()
-        self._parts_tableau = np.array([(r.cx, r.cy, r.long / 2, r.larg / 2, math.radians(r.cap))
-                                        for r in self._parts_vues])
+        self._parts_tableau = self.tableau_parts(self._parts_vues)
+        self._rayon_robot = max(math.hypot(r.cx, r.cy) + r.rayon() for r in self._parts_vues)
         self._cle_lue = None
 
     def lire(self, monde, cle):
@@ -90,13 +99,21 @@ class Planificateur:
         self._relire_monde()
         self._cle_lue = cle
 
+    def advs(self):
+        """L'adversaire : là où il est et, s'il roule, là où il sera dans 0,5 s."""
+        m = self.monde
+        if m.adversaire is None:
+            return []
+        prevu = getattr(m, "adversaire_prevu", None)
+        return [m.adversaire] if prevu is None else [m.adversaire, prevu]
+
     def pose_libre(self, pose, marge, exclure=(), marge_adversaire=None):
         """Comme `libre`, en plus rapide (après `lire`)."""
         return self._poses_libres(np.array([pose], float), marge, exclure, marge_adversaire)
 
-    def troncon(self, p0, p1, marge, exclure=(), marge_adversaire=None):
+    def troncon(self, p0, p1, marge, exclure=(), marge_adversaire=None, tolerant=None):
         """Comme `troncon_libre`, sans relire le monde (après `lire`)."""
-        return self._troncon(p0, p1, marge, exclure, marge_adversaire)
+        return self._troncon(p0, p1, marge, exclure, marge_adversaire, tolerant)
 
     # --------------------------------------------------- vérification exacte
     def libre(self, pose, marge, exclure=(), marge_adversaire=None):
@@ -114,33 +131,40 @@ class Planificateur:
         tolerant = (marge, marge_adversaire, distance_mm) : marges plus
         petites tant que le robot est à moins de distance_mm de p0 (il vient
         de poser une pile qu'il frôle encore, ou sa position a sauté)."""
-        d = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
-        n = max(1, int(math.ceil(d / pas_mm)), int(math.ceil(abs(ecart_cap(p1[2], p0[2])) / pas_deg)))
-        k = np.arange(n + 1) / n
-        poses = np.stack([p0[0] + k * (p1[0] - p0[0]), p0[1] + k * (p1[1] - p0[1]),
-                          p0[2] + k * ecart_cap(p1[2], p0[2])], axis=1)
+        d, k, poses = self.echantillons(p0, p1, pas_mm, pas_deg)
         if tolerant is None:
             return self._poses_libres(poses, marge, exclure, marge_adversaire)
+        if d < 1.0:
+            # Au départ d'un chemin, le robot a le droit d'être plus près des pierres que la
+            # marge. Mais s'il tourne sur place, ses coins balaient : 15 mm au moins.
+            return self._poses_libres(poses, max(tolerant[0], min(marge, MARGE_ROTATION_MM)), exclure, tolerant[1])
         pres = k * d <= tolerant[2]
         return (self._poses_libres(poses[pres], tolerant[0], exclure, tolerant[1])
                 and self._poses_libres(poses[~pres], marge, exclure, marge_adversaire))
 
-    def _poses_libres(self, poses, marge, exclure, marge_adversaire):
-        """Comme `libre` (Monde.collisions), mais pour toutes les poses d'un
-        tronçon, toutes les parties du robot et tous les obstacles d'un seul
-        coup (numpy) : beaucoup plus rapide."""
-        if len(poses) == 0:
-            return True
-        cle = (marge, tuple(exclure), marge_adversaire)
-        obs = self._obstacles_vus.get(cle)
-        if obs is None:
-            rects = [r.gonfle(marge) for r, _ in self.monde.obstacles(exclure)]
-            if self.monde.adversaire is not None and marge_adversaire is not None:
-                rects.append(self.monde.adversaire.gonfle(marge_adversaire))
-            obs = np.array([(r.cx, r.cy, r.long / 2, r.larg / 2, math.cos(math.radians(r.cap)),
-                             math.sin(math.radians(r.cap))) for r in rects]).reshape(-1, 6)
-            self._obstacles_vus[cle] = obs
-        parts = self._parts_tableau                        # (K, 5) : cx, cy, demi-long, demi-larg, cap (rad)
+    @staticmethod
+    def echantillons(p0, p1, pas_mm=10.0, pas_deg=2.0):
+        """Poses vérifiées le long d'un tronçon : (longueur, avancement de 0 à 1, poses)."""
+        d = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        n = max(1, int(math.ceil(d / pas_mm)), int(math.ceil(abs(ecart_cap(p1[2], p0[2])) / pas_deg)))
+        k = np.arange(n + 1) / n
+        return d, k, np.stack([p0[0] + k * (p1[0] - p0[0]), p0[1] + k * (p1[1] - p0[1]),
+                               p0[2] + k * ecart_cap(p1[2], p0[2])], axis=1)
+
+    @staticmethod
+    def tableau_parts(parts):
+        """Hitbox du robot (liste de Rect dans son repère) -> tableau pour les calculs."""
+        return np.array([(r.cx, r.cy, r.long / 2, r.larg / 2, math.radians(r.cap)) for r in parts])
+
+    @staticmethod
+    def tableau_obstacles(rects):
+        return np.array([(r.cx, r.cy, r.long / 2, r.larg / 2, math.cos(math.radians(r.cap)),
+                          math.sin(math.radians(r.cap))) for r in rects]).reshape(-1, 6)
+
+    @staticmethod
+    def _places(poses, parts):
+        """Les parties du robot (K) posées en chaque pose (N) : centres, axes,
+        demi-côtés, et celles qui sortent de la table."""
         th = np.radians(poses[:, 2])[:, None]              # (N, 1)
         c, s = np.cos(th), np.sin(th)
         x = poses[:, 0, None] + c * parts[:, 0] - s * parts[:, 1]      # (N, K) : centres des parties
@@ -149,20 +173,119 @@ class Planificateur:
         ct, st = np.cos(t), np.sin(t)
         la, lb = parts[:, 2], parts[:, 3]
         ex, ey = np.abs(ct) * la + np.abs(st) * lb, np.abs(st) * la + np.abs(ct) * lb
-        if ((x - ex < -1e-6) | (x + ex > T.TABLE_X + 1e-6) | (y - ey < -1e-6) | (y + ey > T.TABLE_Y + 1e-6)).any():
-            return False
-        if len(obs) == 0:
-            return True
+        dehors = (x - ex < -1e-6) | (x + ex > T.TABLE_X + 1e-6) | (y - ey < -1e-6) | (y + ey > T.TABLE_Y + 1e-6)
+        return x, y, ct, st, la, lb, dehors
+
+    @staticmethod
+    def _touche(x, y, ct, st, la, lb, obs):
+        """(N, K, M) : la partie k du robot en pose n recouvre l'obstacle m de plus de 0,5 mm."""
         dx, dy = obs[:, 0] - x[..., None], obs[:, 1] - y[..., None]    # (N, K, M)
         oa, ob, co, so = obs[:, 2], obs[:, 3], obs[:, 4], obs[:, 5]
         ct, st, la, lb = ct[..., None], st[..., None], la[None, :, None], lb[None, :, None]
         cr, sr = np.abs(ct * co + st * so), np.abs(ct * so - st * co)  # angle entre les deux rectangles
         # Les ombres se recouvrent-elles sur les 4 axes ? (comme geometrie.chevauchent)
-        touche = ((la + oa * cr + ob * sr - np.abs(dx * ct + dy * st) > 0.5)
-                  & (lb + oa * sr + ob * cr - np.abs(dy * ct - dx * st) > 0.5)
-                  & (oa + la * cr + lb * sr - np.abs(dx * co + dy * so) > 0.5)
-                  & (ob + la * sr + lb * cr - np.abs(dy * co - dx * so) > 0.5))
-        return not touche.any()
+        return ((la + oa * cr + ob * sr - np.abs(dx * ct + dy * st) > 0.5)
+                & (lb + oa * sr + ob * cr - np.abs(dy * ct - dx * st) > 0.5)
+                & (oa + la * cr + lb * sr - np.abs(dx * co + dy * so) > 0.5)
+                & (ob + la * sr + lb * cr - np.abs(dy * co - dx * so) > 0.5))
+
+    def conflits(self, poses, parts, rects, marge):
+        """Tableau (poses × rects) : vrai si le robot (parts : tableau_parts) en
+        cette pose touche ce rectangle gonflé de `marge`. Même test que
+        _poses_libres, mais obstacle par obstacle."""
+        obs = self.tableau_obstacles([r.gonfle(marge) for r in rects])
+        x, y, ct, st, la, lb, _ = self._places(np.asarray(poses, float).reshape(-1, 3), parts)
+        return self._touche(x, y, ct, st, la, lb, obs).any(axis=1)
+
+    def _obstacles(self, marge, exclure, marge_adversaire):
+        """Tableau des obstacles gonflés de ces marges (gardé tant que le monde ne change pas)."""
+        cle = (marge, tuple(exclure), marge_adversaire)
+        obs = self._obstacles_vus.get(cle)
+        if obs is None:
+            rects = [r.gonfle(marge) for r, _ in self.monde.obstacles(exclure)]
+            if marge_adversaire is not None:
+                rects += [a.gonfle(marge_adversaire) for a in self.advs()]
+            obs = self._obstacles_vus[cle] = self.tableau_obstacles(rects)
+        return obs
+
+    def _libres_chacune(self, poses, marge, exclure, marge_adversaire, paquet=1200):
+        """Comme _poses_libres, mais la réponse pour chaque pose (tableau de
+        booléens). Par paquets, en ne regardant que les obstacles assez proches
+        du paquet pour pouvoir être touchés."""
+        obs = self._obstacles(marge, exclure, marge_adversaire)
+        portee = self._rayon_robot + np.hypot(obs[:, 2], obs[:, 3]) if len(obs) else None
+        libres = np.empty(len(poses), bool)
+        for i in range(0, len(poses), paquet):
+            p = poses[i:i + paquet]
+            x, y, ct, st, la, lb, dehors = self._places(p, self._parts_tableau)
+            gene = dehors.any(axis=1)
+            if len(obs):
+                pres = ((obs[:, 0] > p[:, 0].min() - portee) & (obs[:, 0] < p[:, 0].max() + portee)
+                        & (obs[:, 1] > p[:, 1].min() - portee) & (obs[:, 1] < p[:, 1].max() + portee))
+                if pres.any():
+                    gene |= self._touche(x, y, ct, st, la, lb, obs[pres]).any(axis=(1, 2))
+            libres[i:i + paquet] = ~gene
+        return libres
+
+    def _troncons(self, p0, p1, marge, exclure=(), marge_adversaire=None, tolerant=None, avec=None):
+        """Comme _troncon, pour plusieurs tronçons à la fois : p0 et p1 sont
+        des listes de poses, la réponse un tableau de booléens. `avec` : les
+        tronçons qui ont droit à `tolerant` (par défaut tous)."""
+        n_troncons = len(p0)
+        if n_troncons == 0:
+            return np.zeros(0, bool)
+        a, b = np.asarray(p0, float).reshape(-1, 3), np.asarray(p1, float).reshape(-1, 3)
+        d = np.array([math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(a, b)])
+        ec = (b[:, 2] - a[:, 2] + 180.0) % 360.0 - 180.0                   # comme ecart_cap
+        n = np.maximum(1, np.maximum(np.ceil(d / 10.0), np.ceil(np.abs(ec) / 2.0))).astype(np.int64)
+        debuts = np.concatenate(([0], np.cumsum(n + 1)[:-1]))
+        qui = np.repeat(np.arange(n_troncons), n + 1)
+        k = (np.arange(len(qui)) - debuts[qui]) / n[qui]
+        poses = np.stack([a[qui, 0] + k * (b[:, 0] - a[:, 0])[qui], a[qui, 1] + k * (b[:, 1] - a[:, 1])[qui],
+                          a[qui, 2] + k * ec[qui]], axis=1)
+        if tolerant is None:
+            libres = self._libres_chacune(poses, marge, exclure, marge_adversaire)
+        else:
+            droit = np.ones(n_troncons, bool) if avec is None else np.asarray(avec, bool)
+            # Rotation sur place au départ d'un chemin : 15 mm au moins ; sinon marges réduites près du départ.
+            tourne = (droit & (d < 1.0))[qui]
+            pres = (droit & (d >= 1.0))[qui] & (k * d[qui] <= tolerant[2])
+            libres = np.empty(len(poses), bool)
+            for masque, mg, adv in ((tourne, max(tolerant[0], min(marge, MARGE_ROTATION_MM)), tolerant[1]),
+                                    (pres, tolerant[0], tolerant[1]), (~tourne & ~pres, marge, marge_adversaire)):
+                if masque.any():
+                    libres[masque] = self._libres_chacune(poses[masque], mg, exclure, adv)
+        return np.logical_and.reduceat(libres, debuts)
+
+    def _raccords(self, p0, p1, marge, exclure, marge_adversaire, tolerant=None):
+        """Comme _raccord, pour plusieurs raccords à la fois (rotation sur
+        place en p0, puis translation jusqu'en p1)."""
+        milieux = [(p[0], p[1], q[2]) for p, q in zip(p0, p1)]
+        # Les mêmes rotations reviennent souvent (départ commun) : chacune n'est vérifiée qu'une fois.
+        rangs, uniques = {}, []
+        for p, m in zip(p0, milieux):
+            if (p, m) not in rangs:
+                rangs[(p, m)] = len(uniques)
+                uniques.append((p, m))
+        r = self._troncons([u[0] for u in uniques] + milieux, [u[1] for u in uniques] + list(p1),
+                           marge, exclure, marge_adversaire, tolerant)
+        nu = len(uniques)
+        return [bool(r[rangs[(p, m)]] and r[nu + i]) for i, (p, m) in enumerate(zip(p0, milieux))]
+
+    def _poses_libres(self, poses, marge, exclure, marge_adversaire):
+        """Comme `libre` (Monde.collisions), mais pour toutes les poses d'un
+        tronçon, toutes les parties du robot et tous les obstacles d'un seul
+        coup (numpy) : beaucoup plus rapide."""
+        if len(poses) == 0:
+            return True
+        obs = self._obstacles(marge, exclure, marge_adversaire)
+        # (K, 5) : cx, cy, demi-long, demi-larg, cap (rad)
+        x, y, ct, st, la, lb, dehors = self._places(poses, self._parts_tableau)
+        if dehors.any():
+            return False
+        if len(obs) == 0:
+            return True
+        return not self._touche(x, y, ct, st, la, lb, obs).any()
 
     # ------------------------------------------------------ cartes libres
     def _cartes(self, marge, exclure, marge_adversaire):
@@ -172,12 +295,12 @@ class Planificateur:
         cle_fixe = ("fixe", cle_parts, tuple(sorted(r.cle() for r in obstacles)), marge)
         fixe = self._garder(cle_fixe, lambda: self._colorier(
             parts, [r.gonfle(marge + 0.75 * self.res) for r in obstacles], bords=True))
-        adv = self.monde.adversaire
-        if adv is None or marge_adversaire is None:
+        advs = self.advs()
+        if not advs or marge_adversaire is None:
             return fixe
-        cle_adv = ("adv", cle_parts, adv.cle(), marge_adversaire)
+        cle_adv = ("adv", cle_parts, tuple(a.cle() for a in advs), marge_adversaire)
         libre_adv = self._garder(cle_adv, lambda: self._colorier(
-            parts, [adv.gonfle(marge_adversaire + 0.75 * self.res)], bords=False))
+            parts, [a.gonfle(marge_adversaire + 0.75 * self.res) for a in advs], bords=False))
         return self._garder(("tout", cle_fixe, cle_adv), lambda: fixe & libre_adv)
 
     def _garder(self, cle, calculer):
@@ -193,32 +316,66 @@ class Planificateur:
         return v
 
     def _colorier(self, parts, obstacles, bords):
-        """Tableau (caps, y, x) : vrai où le centre du robot est libre."""
-        libre = np.ones((self.nk, self.ny, self.nx), bool)
-        echelle = 16.0 / self.res                       # coordonnées en 1/16 de case (shift=4)
-        xs = np.arange(self.nx) * self.res
-        ys = np.arange(self.ny) * self.res
-        coins_obs = [o.coins() for o in obstacles]
-        for k in range(self.nk):
-            cap = k * self.pas
-            formes = [p.place((0.0, 0.0, cap)).coins() for p in parts]
-            occ = np.zeros((self.ny, self.nx), np.uint8)
-            for oc in coins_obs:
-                for f in formes:
-                    pts = (oc[:, None, :] - f[None, :, :]).reshape(-1, 2).astype(np.float32)
-                    env = cv2.convexHull(pts).reshape(-1, 2)
-                    cv2.fillConvexPoly(occ, np.round(env * echelle).astype(np.int32), 1, cv2.LINE_8, 4)
-            ok = occ == 0
+        """Tableau (caps, y, x) : vrai où le centre du robot est libre.
+        Même calcul que moteur.js (colorier), pour que le robot et le
+        simulateur en ligne voient les mêmes cases : pour chaque cap, chaque
+        obstacle et chaque partie du robot, les 4 axes séparateurs donnent,
+        sur chaque ligne de la grille, un intervalle de x occupé (élargi d'une
+        demi-case)."""
+        nk, ny, nx, res = self.nk, self.ny, self.nx, self.res
+        contour = 0.5 * res
+        libre = np.ones((nk, ny, nx), bool)
+        xs, ys = np.arange(nx) * res, np.arange(ny) * res
+        lignes = np.arange(ny)
+        if obstacles:
+            ocx = np.array([o.cx for o in obstacles])
+            ocy = np.array([o.cy for o in obstacles])
+            oa = np.array([o.long / 2 for o in obstacles])
+            ob = np.array([o.larg / 2 for o in obstacles])
+            co = np.array([math.cos(_rad(o.cap)) for o in obstacles])
+            so = np.array([math.sin(_rad(o.cap)) for o in obstacles])
+            ro = np.hypot(oa, ob)
+        for k in range(nk):
+            formes = [p.place((0.0, 0.0, k * self.pas)) for p in parts]
+            if obstacles:
+                fcx = np.array([f.cx for f in formes])[:, None]            # (F, 1)
+                fcy = np.array([f.cy for f in formes])[:, None]
+                la = np.array([f.long / 2 for f in formes])[:, None]
+                lb = np.array([f.larg / 2 for f in formes])[:, None]
+                cf = np.array([math.cos(_rad(f.cap)) for f in formes])[:, None]
+                sf = np.array([math.sin(_rad(f.cap)) for f in formes])[:, None]
+                cr, sr = np.abs(cf * co + sf * so), np.abs(cf * so - sf * co)      # (F, O)
+                x0, y0 = ocx - fcx, ocy - fcy
+                R = np.hypot(la, lb) + ro + contour
+                forme = x0.shape + (ny,)
+                dy = ys - y0[..., None]                                    # (F, O, lignes)
+                xa, xb = np.full(forme, -1e9), np.full(forme, 1e9)
+                un = np.ones_like(x0)
+                for ax, ay, r0 in ((cf * un, sf * un, la + oa * cr + ob * sr), (-sf * un, cf * un, lb + oa * sr + ob * cr),
+                                   (co * un, so * un, oa + la * cr + lb * sr), (-so * un, co * un, ob + la * sr + lb * cr)):
+                    r, b = (r0 + contour)[..., None], dy * ay[..., None]
+                    plat = (np.abs(ax) < 1e-9)[..., None]
+                    axe = np.where(np.abs(ax) < 1e-9, 1.0, ax)[..., None]
+                    u, w = (-r - b) / axe, (r - b) / axe
+                    xa = np.where(plat, xa, np.maximum(xa, np.minimum(u, w)))
+                    xb = np.where(plat, np.where(np.abs(b) > r, -1e9, xb), np.minimum(xb, np.maximum(u, w)))
+                j0 = np.maximum(0.0, np.ceil((x0[..., None] + xa) / res))
+                j1 = np.minimum(nx - 1.0, np.floor((x0[..., None] + xb) / res))
+                ok = ((j0 <= j1) & (lignes >= np.ceil((y0 - R) / res)[..., None])
+                      & (lignes <= np.floor((y0 + R) / res)[..., None]))
+                ii = np.broadcast_to(lignes, forme)[ok] * (nx + 1)
+                debut = np.bincount(ii + j0[ok].astype(np.int64), minlength=ny * (nx + 1))
+                fin = np.bincount(ii + j1[ok].astype(np.int64) + 1, minlength=ny * (nx + 1))
+                libre[k] = np.cumsum((debut - fin).reshape(ny, nx + 1), axis=1)[:, :nx] == 0
             if bords:
-                tout = np.vstack(formes)
+                tout = np.vstack([f.coins() for f in formes])
                 fx0, fy0 = tout.min(axis=0)
                 fx1, fy1 = tout.max(axis=0)
                 cx = ((xs + fx0 >= 0) & (xs + fx1 <= T.TABLE_X)
                       & (xs >= BORD_CENTRE_MM) & (xs <= T.TABLE_X - BORD_CENTRE_MM))
                 cy = ((ys + fy0 >= 0) & (ys + fy1 <= T.TABLE_Y)
                       & (ys >= BORD_CENTRE_MM) & (ys <= T.TABLE_Y - BORD_CENTRE_MM))
-                ok &= cy[:, None] & cx[None, :]
-            libre[k] = ok
+                libre[k] &= cy[:, None] & cx[None, :]
         return libre
 
     # ---------------------------------------------------------------- A*
@@ -231,16 +388,19 @@ class Planificateur:
     def _pose(self, j, i, k):
         return (j * self.res, i * self.res, k * self.pas)
 
-    def planifier(self, depart, buts, marge=None, exclure=(), marge_adversaire=None, marge_depart=0.0,
-                  distance_tolerante=60.0, max_noeuds=150000):
+    def planifier(self, depart, buts, marge=None, exclure=(), marge_adversaire=None, marge_depart=None,
+                  distance_tolerante=60.0, max_noeuds=150000, fluide=False):
         """Chemin (liste de poses) de `depart` jusqu'à l'un des `buts` (une
         pose ou une liste de poses : le plus proche atteignable), ou None.
         L'indice du but atteint est dans chemin.indice.
 
         marge : écart gardé avec les pierres ; marge_adversaire : avec
-        l'adversaire (None = l'ignorer) ; marge_depart : écart toléré sur les
-        `distance_tolerante` premiers mm (le robot vient peut-être de poser une
-        pile qu'il frôle encore, ou sa position caméra a sauté)."""
+        l'adversaire (None = l'ignorer). Au départ, le robot peut être plus
+        près des pierres que la marge (il vient d'en poser une, ou sa position
+        caméra a sauté) : sur les `distance_tolerante` premiers mm, il garde
+        l'écart qu'il a déjà (20, 10, 5 ou 0 mm, ou marge_depart s'il est
+        donné) : il peut longer une pierre, pas s'en approcher davantage.
+        fluide : rotations étalées sur les lignes droites (voir `fluide`)."""
         self._relire_monde()
         m = self.monde.marges
         marge = m["planification"] if marge is None else marge
@@ -250,6 +410,12 @@ class Planificateur:
         depart = (float(depart[0]), float(depart[1]), float(depart[2]) % 360.0)
         buts = [(float(b[0]), float(b[1]), float(b[2]) % 360.0) for b in buts]
         adv_depart = None if marge_adversaire is None else min(marge_adversaire, m["arret_adversaire"])
+        if marge_depart is None:
+            marge_depart = 0.0
+            for x in (marge, 20.0, 10.0, 5.0):
+                if x <= marge and self._poses_libres(np.array([depart], float), x, exclure, None):
+                    marge_depart = x
+                    break
         tolerant = (marge_depart, adv_depart, distance_tolerante)
 
         # 1. Directement : translation pure, ou rotation puis translation, ou l'inverse.
@@ -260,11 +426,14 @@ class Planificateur:
                 if (meilleur is None or cout < meilleur[0]) and \
                         self._chaine_libre(chemin, marge, exclure, marge_adversaire, tolerant):
                     meilleur = (cout, n, chemin)
+        def rendre(poses, n):
+            c = Chemin(self.fluide(poses, marge, exclure, marge_adversaire, tolerant) if fluide else poses)
+            c.indice = n
+            return c
+
         if meilleur is not None:
             info["methode"] = "direct"
-            c = Chemin(meilleur[2])
-            c.indice = meilleur[1]
-            return c
+            return rendre(meilleur[2], meilleur[1])
 
         # 2. A* sur la grille, vers tous les buts à la fois.
         libre = self._cartes(marge, exclure, marge_adversaire)
@@ -284,12 +453,17 @@ class Planificateur:
             return None
         cases_but, but_libre = {}, False
         for n, but in enumerate(buts):
+            essais = []
             for e in self._voisinage(*etats_buts[n]):
                 s = idx(*e)
                 if not plat[s] or s in cases_but:
                     continue
                 but_libre = True
-                if zones[s] in zones_depart and self._raccord(self._pose(*e), but, marge, exclure, marge_adversaire):
+                if zones[s] in zones_depart:
+                    essais.append((s, self._pose(*e)))
+            libres = self._raccords([p for _, p in essais], [but] * len(essais), marge, exclure, marge_adversaire)
+            for (s, _), ok in zip(essais, libres):
+                if ok:
                     cases_but[s] = n
         if not cases_but:
             info["methode"] = "aucun chemin" if but_libre else "arrivée bloquée"
@@ -297,10 +471,10 @@ class Planificateur:
         zones_but = {zones[s] for s in cases_but}
 
         h_dist = self._distances(libre, cases_but)
-        h_rot = [min(min(abs(k - kb), nk - abs(k - kb)) for _, _, kb in etats_buts)
-                 * self.poids_rot * math.radians(self.pas) for k in range(nk)]
+        rot = self.poids_rot * _rad(self.pas)
         # Les cases d'arrivée peuvent être à un cran (7,5°) du cap demandé.
-        h_rot = [max(0.0, r - self.poids_rot * math.radians(self.pas)) for r in h_rot]
+        h_rot = [max(0.0, min(min(abs(k - kb), nk - abs(k - kb)) for _, _, kb in etats_buts) * rot - rot)
+                 for k in range(nk)]
 
         def h(j, i, k):
             return h_dist[i * nx + j] + h_rot[k]
@@ -310,12 +484,13 @@ class Planificateur:
         # dans la zone que la grille (prudente) croit occupée, jusqu'à 120 mm,
         # avec les marges réduites sur tout le raccord (il s'éloigne de ce qu'il frôle).
         for rayon, tol in ((2, tolerant), (6, (tolerant[0], tolerant[1], 1e9))):
-            for j, i, k in self._voisinage(jd, id_, kd, rayon):
-                if zones[idx(j, i, k)] not in zones_but:
-                    continue                     # case occupée, ou sans chemin vers un but
-                p = self._pose(j, i, k)
-                if self._raccord(depart, p, marge, exclure, marge_adversaire, tol):
-                    s = idx(j, i, k)
+            # cases libres d'où un chemin mène à un but
+            essais = [(j, i, k) for j, i, k in self._voisinage(jd, id_, kd, rayon) if zones[idx(j, i, k)] in zones_but]
+            libres = self._raccords([depart] * len(essais), [self._pose(*e) for e in essais],
+                                    marge, exclure, marge_adversaire, tol)
+            for (j, i, k), ok in zip(essais, libres):
+                if ok:
+                    p, s = self._pose(j, i, k), idx(j, i, k)
                     c = math.hypot(p[0] - depart[0], p[1] - depart[1]) + self._cout_rot(depart[2], p[2])
                     if c < g.get(s, 1e18):
                         g[s], parent[s] = c, None
@@ -325,14 +500,18 @@ class Planificateur:
         if not tas:
             info["methode"] = "départ bloqué"
             return None
-        res, rot = self.res, self.poids_rot * math.radians(self.pas)
+        res = self.res
         diag = res * math.sqrt(2)
-        voisins = ((1, 0, res), (-1, 0, res), (0, 1, res), (0, -1, res),
-                   (1, 1, diag), (1, -1, diag), (-1, 1, diag), (-1, -1, diag))
+        # Une case libre n'est jamais au bord de la grille (le centre du robot reste à 150 mm des bords) :
+        # ses 8 voisines existent toujours. Pas en diagonale entre deux cases occupées.
+        droits = ((1, res), (-1, res), (nx, res), (-nx, res))
+        biais = ((nx + 1, 1, nx, diag), (1 - nx, 1, -nx, diag), (nx - 1, -1, nx, diag), (-nx - 1, -1, -nx, diag))
+        nxy, n3, surcout = nx * ny, nx * ny * nk, self.surcout
         ferme = set()
         trouve = None
+        pousser, tirer, vu = heapq.heappush, heapq.heappop, g.get
         while tas:
-            _, c, s = heapq.heappop(tas)
+            _, c, s = tirer(tas)
             if s in ferme:
                 continue
             ferme.add(s)
@@ -341,25 +520,29 @@ class Planificateur:
                 break
             if len(ferme) > max_noeuds:
                 break
-            k, reste = divmod(s, nx * ny)
-            i, j = divmod(reste, nx)
-            for dj, di, cout in voisins:
-                j2, i2 = j + dj, i + di
-                if 0 <= j2 < nx and 0 <= i2 < ny:
-                    s2 = s + di * nx + dj
-                    if plat[s2] and (dj == 0 or di == 0 or (plat[s + dj] and plat[s + di * nx])):
-                        c2 = c + cout
-                        if c2 < g.get(s2, 1e18):
-                            g[s2], parent[s2] = c2, s
-                            heapq.heappush(tas, (c2 + self.surcout * h(j2, i2, k), c2, s2))
-            for dk in (1, -1):
-                k2 = (k + dk) % nk
-                s2 = idx(j, i, k2)
+            k, case = divmod(s, nxy)
+            hk = h_rot[k]
+            for ds, co in droits:
+                s2 = s + ds
+                if plat[s2]:
+                    c2 = c + co
+                    if c2 < vu(s2, 1e18):
+                        g[s2], parent[s2] = c2, s
+                        pousser(tas, (c2 + surcout * (h_dist[case + ds] + hk), c2, s2))
+            for ds, dj, di, co in biais:
+                s2 = s + ds
+                if plat[s2] and plat[s + dj] and plat[s + di]:
+                    c2 = c + co
+                    if c2 < vu(s2, 1e18):
+                        g[s2], parent[s2] = c2, s
+                        pousser(tas, (c2 + surcout * (h_dist[case + ds] + hk), c2, s2))
+            for s2, k2 in ((s + nxy if k < nk - 1 else s + nxy - n3, k + 1 if k < nk - 1 else 0),
+                           (s - nxy if k else s - nxy + n3, k - 1 if k else nk - 1)):
                 if plat[s2]:
                     c2 = c + rot
-                    if c2 < g.get(s2, 1e18):
+                    if c2 < vu(s2, 1e18):
                         g[s2], parent[s2] = c2, s
-                        heapq.heappush(tas, (c2 + self.surcout * h(j, i, k2), c2, s2))
+                        pousser(tas, (c2 + surcout * (h_dist[case] + h_rot[k2]), c2, s2))
         info["noeuds"] = len(ferme)
         if trouve is None:
             info["methode"] = "aucun chemin" if not tas else "recherche trop longue"
@@ -375,35 +558,155 @@ class Planificateur:
         info["methode"] = "A*"
         n = cases_but[trouve]
         brut = [depart] + self._raccourcir(etats, libre) + [buts[n]]
-        c = Chemin(self._lisser(brut, marge, exclure, marge_adversaire, tolerant))
-        c.indice = n
-        info["coins"] = (len(brut), len(c))
-        return c
+        lisse = self._lisser(brut, marge, exclure, marge_adversaire, tolerant)
+        info["coins"] = (len(brut), len(lisse))
+        return rendre(lisse, n)
 
-    def _lisser(self, chemin, marge, exclure, marge_adversaire, tolerant, budget_s=1.5):
+    def fluide(self, ch, marge, exclure, marge_adversaire, tolerant):
+        """Rend le chemin fluide : chaque rotation sur place est étalée, quand
+        rien ne gêne, sur les lignes droites voisines (le robot tourne en
+        roulant, cap proportionnel à l'avancement). Une ligne droite partagée
+        par deux rotations est coupée en deux. Les 50 premiers et les 50
+        derniers mm du chemin se font sans tourner : c'est là que le robot
+        quitte ou rejoint une pile."""
+        n, O = len(ch) - 1, 50.0
+        if n < 2:
+            return list(ch)
+        L = [math.hypot(ch[i + 1][0] - ch[i][0], ch[i + 1][1] - ch[i][1]) for i in range(n)]
+        R = [x < 1.0 for x in L]
+        fen = [None] * n
+
+        def sur(i, x, cap):
+            return (ch[i][0] + (ch[i + 1][0] - ch[i][0]) * x / L[i], ch[i][1] + (ch[i + 1][1] - ch[i][1]) * x / L[i], cap)
+
+        premier = R.index(False) if False in R else -1
+        dernier = n - 1 - R[::-1].index(False) if False in R else -1
+
+        def lo(i):          # partie de la ligne droite i où le robot a le droit de tourner : [lo, hi]
+            return min(O, L[i]) if i == premier else 0.0
+
+        def hi(i):
+            return max(L[i] - O, lo(i)) if i == dernier else L[i]
+
+        for k in range(n):
+            if not R[k]:
+                continue
+            c0 = ch[k][2]
+            de = ecart_cap(ch[k + 1][2], c0)
+            d = abs(math.radians(de))
+            if d < 1e-4:
+                continue
+            av, ap = k > 0 and not R[k - 1], k < n - 1 and not R[k + 1]
+            Lb = (hi(k - 1) - lo(k - 1)) * (0.5 if k > 1 and R[k - 2] else 1.0) if av else 0.0
+            La = (hi(k + 1) - lo(k + 1)) * (0.5 if k < n - 2 and R[k + 2] else 1.0) if ap else 0.0
+            # Le bout de ligne entre la fenêtre et la rotation d'origine (0 ou 50 mm) se fait au nouveau cap, ou à l'ancien.
+            gb = L[k - 1] - hi(k - 1) if av else 0.0
+            ga = lo(k + 1) if ap else 0.0
+            essais = []
+            for f in (1.0, 0.5, 0.25):
+                paires = ((0.0, La * f), (Lb * f, 0.0)) if gb > 0 or ga > 0 else ((Lb * f, La * f), (0.0, La * f), (Lb * f, 0.0))
+                essais += [(b, a) for b, a in paires if a + b >= 100]
+            essais.sort(key=lambda e: -(e[0] + e[1]))
+            for b, a in essais:
+                somme = a + b
+                if somme > ETALE_MM_PAR_RAD * d:
+                    b, a = b * ETALE_MM_PAR_RAD * d / somme, a * ETALE_MM_PAR_RAD * d / somme
+                cm = c0 + de * b / (a + b)
+                X = sur(k - 1, hi(k - 1) - b, c0) if b > 0 else None
+                Xf = sur(k - 1, hi(k - 1), cm if a > 0 else c0 + de) if b > 0 else None
+                Yd = sur(k + 1, lo(k + 1), cm if b > 0 else c0) if a > 0 else None
+                Y = sur(k + 1, lo(k + 1) + a, c0 + de) if a > 0 else None
+                # départ du chemin : tolérance du départ
+                if b > 0 and not self._troncon(X, Xf, marge, exclure, marge_adversaire,
+                                               tolerant if k - 1 == 0 and hi(k - 1) - b < 1e-6 else None):
+                    continue
+                if b > 0 and gb > 0 and not self._troncon(Xf, (ch[k][0], ch[k][1], Xf[2]), marge, exclure, marge_adversaire):
+                    continue
+                if a > 0 and ga > 0 and not self._troncon((ch[k][0], ch[k][1], Yd[2]), Yd, marge, exclure, marge_adversaire,
+                                                          tolerant if k == 0 else None):
+                    continue
+                if a > 0 and not self._troncon(Yd, Y, marge, exclure, marge_adversaire,
+                                               tolerant if k == 0 and ga == 0 else None):
+                    continue
+                fen[k] = {"b": b, "a": a, "X": X, "Xf": Xf, "Yd": Yd, "Y": Y}
+                break
+        out = [ch[0]]
+
+        def pousser(p):
+            q = out[-1]
+            if math.hypot(p[0] - q[0], p[1] - q[1]) > 0.5 or abs(ecart_cap(p[2], q[2])) > 0.01:
+                out.append(p)
+
+        for i in range(n):
+            if R[i]:
+                if fen[i] is None:
+                    pousser(ch[i + 1])
+                continue
+            fa = fen[i - 1] if i > 0 and R[i - 1] else None
+            fb = fen[i + 1] if i < n - 1 and R[i + 1] else None
+            if fa is not None and fa["a"] > 0:
+                pousser(fa["Yd"])
+                pousser(fa["Y"])
+            if fb is not None and fb["b"] > 0:
+                pousser(fb["X"])
+                pousser(fb["Xf"])
+                pousser((ch[i + 1][0], ch[i + 1][1], fb["Xf"][2]))
+            else:
+                pousser(ch[i + 1])
+        return out
+
+    def virages(self, ch, marge, marge_adversaire):
+        """Écart permis à chaque sommet du chemin (mm) : le robot arrondit le
+        virage et ne s'arrête pas. Large (60 ou 30 mm) si la corde du virage
+        est libre avec la marge du chemin ; 15 ou 6 mm si elle l'est à 8 mm
+        près ; sinon 2 mm (quasi-arrêt). Après `lire`."""
+        n = len(ch) - 1
+        e = [0.0] * (n + 1)
+        for j in range(1, n):
+            a, b, c = ch[j - 1], ch[j], ch[j + 1]
+            La, Lb = math.hypot(b[0] - a[0], b[1] - a[1]), math.hypot(c[0] - b[0], c[1] - b[1])
+            if La < 1 or Lb < 1:
+                continue
+            sh = math.sqrt(max(0.0, (1 - ((b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1])) / (La * Lb)) / 2))
+            if sh < 1e-3:
+                e[j] = 60.0
+                continue
+            e[j] = 2.0
+            for x in (60.0, 30.0, 15.0, 6.0):
+                d = 2 * x / sh
+                if d > min(La, Lb) / 2:
+                    continue
+                if self._troncon(interpoler(a, b, 1 - d / La), interpoler(b, c, d / Lb), marge if x > 15 else 8.0, (),
+                                 marge_adversaire):
+                    e[j] = x
+                    break
+        return e
+
+    def _lisser(self, chemin, marge, exclure, marge_adversaire, tolerant):
         """Enlève l'escalier « petite rotation, petit pas, petite rotation… »
         de la grille : du point i, on saute au point j le plus loin possible
         par « rotation puis translation » ou « translation puis rotation »
         (vérifiés exactement). Le robot s'arrête à chaque coin : moins de
         coins, c'est un trajet plus rapide."""
-        import time
-        fin = time.perf_counter() + budget_s
         sortie, i, n = [chemin[0]], 0, len(chemin)
         while i < n - 1:
-            suivant = i + 1
-            for j in range(n - 1, i + 1, -1):
-                if time.perf_counter() > fin:
-                    break
-                a, b = chemin[i], chemin[j]
-                for milieu in ((a[0], a[1], b[2]), (b[0], b[1], a[2])):
-                    morceau = [a, milieu, b]
-                    tol = tolerant if i == 0 else None
-                    if all(self._troncon(p, q, marge, exclure, marge_adversaire, tol if k == 0 or (k == 1 and tol and milieu[:2] == a[:2]) else None)
-                           for k, (p, q) in enumerate(zip(morceau, morceau[1:]))):
-                        sortie += [m for m in morceau[1:] if m != sortie[-1]]
-                        suivant = j
-                        break
-                if suivant == j:
+            suivant, a = i + 1, chemin[i]
+            tol = tolerant if i == 0 else None
+            js = list(range(n - 1, i + 1, -1))
+            for debut in range(0, len(js), 6):
+                # Pour chaque point j (du plus loin au plus près) : « rotation puis translation », sinon l'inverse.
+                essais = [(j, milieu) for j in js[debut:debut + 6]
+                          for milieu in ((a[0], a[1], chemin[j][2]), (chemin[j][0], chemin[j][1], a[2]))]
+                p0 = [a] * len(essais) + [m for _, m in essais]
+                p1 = [m for _, m in essais] + [chemin[j] for j, _ in essais]
+                # Près du départ du chemin, marges réduites : sur le 1er tronçon, et sur le 2e après une rotation sur place.
+                avec = [True] * len(essais) + [m[:2] == a[:2] for _, m in essais]
+                r = self._troncons(p0, p1, marge, exclure, marge_adversaire, tol, avec)
+                bon = next((x for x in range(len(essais)) if r[x] and r[len(essais) + x]), None)
+                if bon is not None:
+                    j, milieu = essais[bon]
+                    sortie += [m for m in (milieu, chemin[j]) if m != sortie[-1]]
+                    suivant = j
                     break
             if suivant == i + 1:
                 sortie.append(chemin[i + 1])
@@ -515,7 +818,7 @@ class Planificateur:
         return dist
 
     def _cout_rot(self, a, b):
-        return abs(math.radians(ecart_cap(b, a))) * self.poids_rot
+        return abs(_rad(ecart_cap(b, a))) * self.poids_rot
 
     def _raccord(self, p0, p1, marge, exclure, marge_adversaire, tolerant=None):
         """Petit raccord entre une pose exacte et une case de la grille :

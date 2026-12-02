@@ -56,9 +56,10 @@ CONFIG_DEFAUT = {
     "adversaire": {"long_mm": 300.0, "larg_mm": 300.0},
     "marges_mm": {
         "planification": 30.0,        # écart gardé avec les pierres sur les chemins
-        "adversaire": 70.0,           # écart gardé avec l'adversaire sur les chemins
-        "arret_adversaire": 50.0,     # 5 cm (Jean, 02/12/2026) : plus près que ça de l'adversaire : arrêt immédiat
-        "approche": 200.0,            # distance du dernier trajet droit avant de prendre ou poser
+        "adversaire": 40.0,           # 4 cm (Jean, 02/12/2026) : écart gardé avec l'adversaire sur les chemins
+        "arret_adversaire": 30.0,     # 3 cm (Jean, 02/12/2026) : plus près que ça de l'adversaire : arrêt immédiat
+        "approche": 100.0,            # dernier trajet droit avant de prendre ou poser une pile de côté
+        "approche_face": 200.0,       # le même, pour la came et le linteau (la pile est devant ou derrière)
     },
 }
 
@@ -112,6 +113,7 @@ class Monde:
         self.marges = self.config["marges_mm"]
         self.couleur = couleur
         self.adversaire = None         # Rect sur la table, ou None (pas d'adversaire)
+        self.adversaire_prevu = None   # où il sera dans 0,5 s s'il roule (Rect), ou None
         self.reinitialiser()
 
     # ------------------------------------------------------------ état
@@ -152,6 +154,7 @@ class Monde:
         m = Monde.__new__(Monde)
         m.config, m.corps, m.emplacements, m.marges = self.config, self.corps, self.emplacements, self.marges
         m.couleur, m.adversaire = self.couleur, self.adversaire
+        m.adversaire_prevu = self.adversaire_prevu
         m.pierres = [copy.copy(p) for p in self.pierres]
         m._sig, m._parts = self._sig, self._parts
         return m
@@ -275,24 +278,36 @@ class Monde:
         (si `pose_robot` est donnée). Une pierre portée ne compte pas."""
         murs, tours = T.murs(self.couleur), T.tours(self.couleur)
         posees = [p for p in self.pierres if p.etat == "posee"]
-        # Chaque pierre compte une fois : pour la zone la plus proche parmi
-        # celles qu'elle touche (les zones de mur et de tour se touchent).
+        # Chaque pierre compte une fois : pour la zone où se trouve son centre ;
+        # à défaut, pour la zone la plus proche parmi celles qu'elle touche
+        # (les zones de mur et de tour se touchent).
         zones = {}
         for p in posees:
             r = p.rect()
-            touchees = [(math.hypot(z.cx - r.cx, z.cy - r.cy), n) for n, z in murs.items()
-                        if chevauchent(r, z, tolerance=0.0)]
-            touchees += [(math.hypot(cx - r.cx, cy - r.cy), n) for n, (cx, cy) in tours.items()
-                         if _distance_point_rect(cx, cy, r) < T.TOUR_DIAMETRE / 2]
+            touchees = [(0 if z.contient(r.cx, r.cy) else 1, math.hypot(z.cx - r.cx, z.cy - r.cy), n)
+                        for n, z in murs.items() if chevauchent(r, z, tolerance=0.0)]
+            for n, (cx, cy) in tours.items():
+                d = math.hypot(cx - r.cx, cy - r.cy)
+                if _distance_point_rect(cx, cy, r) < T.TOUR_DIAMETRE / 2:
+                    touchees.append((0 if d <= T.TOUR_DIAMETRE / 2 else 1, d, n))
             if touchees:
-                zones.setdefault(min(touchees)[1], []).append(p)
-        detail, points = {}, 0
+                zones.setdefault(min(touchees)[2], []).append(p)
+        detail, points, porte, zones_de = {}, 0, None, {}
         for nom, dedans in zones.items():
+            for p in dedans:
+                zones_de[p.id] = nom
+            couchees = len([p for p in dedans if not p.debout])
+            debout = len(dedans) - couchees
             if nom in murs:
-                bonus = 5 if len([p for p in dedans if not p.debout]) >= 3 else 0
+                bonus = 5 if couchees >= 3 else 0
                 construction = "mur" if bonus else None
+                # Porte : 2 pierres debout et 1 couchée dessus, dans une zone
+                # de mur (+20). Une seule par château.
+                if porte is None and debout >= 2 and couchees >= 1:
+                    bonus += 20
+                    porte, construction = nom, "porte"
             else:
-                bonus = 5 if any(p.debout for p in dedans) else 0
+                bonus = 5 if debout else 0
                 construction = "tour" if bonus else None
             detail[nom] = {"pierres": len(dedans), "points": len(dedans) + bonus, "construction": construction}
             points += len(dedans) + bonus
@@ -305,7 +320,7 @@ class Monde:
             elif chevauchent(corps, Rect((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0), tolerance=0.0):
                 retour = 5
         return {"total": points + retour, "construction": points, "retour": retour, "zones": detail,
-                "occupees": sorted(zones),
+                "occupees": sorted(zones), "porte": porte, "zones_de": zones_de,
                 "pierres_posees": len(posees), "pierres_portees": len(self.portees())}
 
     # ------------------------------------------------------ pour la page

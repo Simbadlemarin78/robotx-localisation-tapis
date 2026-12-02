@@ -1336,8 +1336,13 @@ class Regulateur {                                   // AllerAuPoint
    - vitesse : la plus grande qui permet encore de freiner (à `frein`) pour le virage suivant et pour
      l'arrêt final ; un virage se prend à la vitesse qui écarte le robot de `ecart` mm du sommet ;
    - direction : vers un point de la ligne situé `avance` mm devant le robot (comme AllerAuPoint) ;
-   - en roulant, |v| x |w| <= aRot (la rampe de l'Arduino ne suit pas au-delà). */
-const DYN = { a: 400, frein: 300, w: 1.5, alpha: 3, aRot: 250, gain: 2.5, gainCap: 2.5, avance: 150, ecart: 15, ecartFin: 10, anticipation: 0.05 };
+   - en roulant, |v| x |w| <= aRot (la rampe de l'Arduino ne suit pas au-delà) ;
+   - rotations arrondies : à un sommet, le chemin fait changer la vitesse de rotation d'un coup, ce
+     que le robot ne sait pas faire (alpha). Le cap visé est donc la moyenne du cap prévu sur ce que
+     le robot parcourt en `lissage` secondes, moitié avant, moitié après (capLisse) : il commence à
+     tourner un peu avant le sommet et finit un peu après. Sans cela, son cap s'écartait du cap prévu
+     de 17° (retard au début d'une rotation, dépassement à la fin) ; avec, de 5° au plus. */
+const DYN = { a: 400, frein: 300, w: 1.5, alpha: 3, aRot: 250, gain: 2.5, gainCap: 2.5, avance: 150, ecart: 15, ecartFin: 10, anticipation: 0.05, lissage: 0.5 };
 class Suiveur {
   constructor(v) { this.v = v; this.vt = [0, 0]; this.w = 0; this.S = []; this.vv = [0]; this.i = 0; this.tol = [8, 2]; this.virage = null; }
   zero() { this.vt = [0, 0]; this.w = 0; this.virage = null; }
@@ -1376,13 +1381,31 @@ class Suiveur {
       passes.push(s.q); i++; x = 0;
     }
   }
-  /* Cap de référence à x mm du début du tronçon i (peut déborder sur les suivants) et sa variation (rad/mm). */
-  capA(i, x) {
-    const S = this.S;
-    while (i < S.length - 1 && !S[i].rot && x > S[i].L && !S[i + 1].rot) { x -= S[i].L; i++; }
+  /* Cap de référence à x mm du début du tronçon i (peut déborder sur les suivants) et sa variation
+     (rad/mm). Le cap est la moyenne du cap prévu de h mm avant à h mm après cet endroit du chemin. La
+     moyenne ne traverse ni une rotation sur place, ni la fin du recul tout droit (nDroit) : au-delà,
+     le cap compté est celui de la limite. */
+  capLisse(i, x, h) {
+    const S = this.S, n = S.length;
+    while (i < n - 1 && !S[i].rot && x > S[i].L && !S[i + 1].rot) { x -= S[i].L; i++; }
     const s = S[i]; if (s.rot) return [s.p[2], 0];
-    const k = Math.max(0, Math.min(1, x / s.L));
-    return [s.p[2] + deg(s.dth) * k, k > 0 && k < 1 ? s.dth / s.L : 0];
+    x = Math.max(0, Math.min(s.L, x));
+    const cap = s.p[2] + deg(s.dth) * x / s.L;
+    if (h < 1) return [cap, x > 0 && x < s.L ? s.dth / s.L : 0];
+    // phi : cap prévu à d mm d'ici moins le cap prévu ici (rad) ; A : son intégrale de -h à +h.
+    let A = 0; const bouts = [];
+    for (const sens of [1, -1]) {
+      let phi = 0, reste = h, k = i, pos = x;
+      for (;;) {
+        const t = S[k], l = Math.min(reste, sens > 0 ? t.L - pos : pos);
+        if (l > 0) { const r = sens * t.dth / t.L; A += (phi + r * l / 2) * l; phi += r * l; reste -= l; }
+        const suivant = k + sens;
+        if (reste <= 1e-9 || suivant < 0 || suivant >= n || S[suivant].rot || (k < this.nDroit) !== (suivant < this.nDroit)) break;
+        k = suivant; pos = sens > 0 ? 0 : S[k].L;
+      }
+      A += phi * reste; bouts.push(phi);
+    }
+    return [cap + deg(A / (2 * h)), (bouts[0] - bouts[1]) / (2 * h)];
   }
   /* Rotation sur place : ce qui reste à tourner (degrés), dans le sens prévu par le chemin. Pour un
      demi-tour, le plus court depuis le cap mesuré peut être l'autre sens, que personne n'a vérifié. */
@@ -1424,8 +1447,8 @@ class Suiveur {
       }
       // Cap prévu à cet endroit du chemin (un peu plus loin : la rotation met du temps à démarrer). Pendant
       // un virage, l'endroit avance régulièrement de d avant le sommet à d après.
-      const sg = vg ? vg.d * (1 - 2 * Math.max(0, vg.reste) / vg.T) + va * DYN.anticipation : 0;
-      const [cap, taux] = !vg ? this.capA(this.i, Math.max(0, Math.min(s.L, x)) + va * DYN.anticipation) : sg < 0 ? this.capA(this.i - 1, S[this.i - 1].L + sg) : this.capA(this.i, sg);
+      const sg = vg ? vg.d * (1 - 2 * Math.max(0, vg.reste) / vg.T) + va * DYN.anticipation : 0, h = 0.5 * va * DYN.lissage;
+      const [cap, taux] = !vg ? this.capLisse(this.i, Math.max(0, Math.min(s.L, x)) + va * DYN.anticipation, h) : sg < 0 ? this.capLisse(this.i - 1, S[this.i - 1].L + sg, h) : this.capLisse(this.i, sg, h);
       const e = rad(ecartCap(cap, p[2]));
       let wm = DYN.w; if (va > 1) wm = Math.min(wm, Math.max(0.2, DYN.aRot / va));
       const corr = Math.sign(e) * Math.min(DYN.gainCap * Math.abs(e), Math.sqrt(2 * DYN.alpha * Math.abs(e)));
