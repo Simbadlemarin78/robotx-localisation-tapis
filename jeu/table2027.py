@@ -52,6 +52,16 @@ TOURS_JAUNE = {
     "T4": (850.0, 1250.0),
 }
 TOUR_DIAMETRE = 200.0
+# Où poser la pierre d'une tour : décalée de quelques cm du centre de la zone
+# (Ø 200), pour laisser 2 cm entre la tour et le mur en diagonale voisin (au
+# centre il n'en reste que 1). T4 se pose à 45° : son décalage ouvre aussi le
+# passage de la porte (40 cm entre les pierres de T3 et T4, pour 34 de robot).
+DECALAGE_TOURS_JAUNE = {
+    "T1": (-15.0, -30.0),
+    "T2": (-15.0, 0.0),
+    "T3": (40.0, -10.0),
+    "T4": (30.0, 30.0),
+}
 MUR_LONG, MUR_LARG = 400.0, 200.0
 SALLE_DU_TRONE_JAUNE = (0.0, 750.0, 500.0, 1250.0)       # xmin, ymin, xmax, ymax
 COULEURS = ("jaune", "bleu")
@@ -77,6 +87,15 @@ def tours(couleur):
     if couleur == "jaune":
         return dict(TOURS_JAUNE)
     return {n: (miroir_x(x), y) for n, (x, y) in TOURS_JAUNE.items()}
+
+
+def poses_tours(couleur):
+    """Où poser la pierre de chaque tour : nom -> (x, y)."""
+    sortie = {}
+    for n, (x, y) in TOURS_JAUNE.items():
+        dx, dy = DECALAGE_TOURS_JAUNE[n]
+        sortie[n] = (x + dx, y + dy) if couleur == "jaune" else (miroir_x(x + dx), y + dy)
+    return sortie
 
 
 def salle_du_trone(couleur):

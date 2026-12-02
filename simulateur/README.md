@@ -23,10 +23,22 @@ node simulateur/jouer.cjs rejouer rapport.json
 | `retours/` | les matchs de Jean (rejouables), pour vérifier qu'une faille corrigée le reste |
 
 **À chaque changement de `jeu/`, reporter le changement dans `moteur.js`** puis
-lancer `python -m simulateur.verifier` (20 minutes). Le 02/12/2026, après la
-correction de la stratégie : mêmes gestes dans 27 matchs sur 31, dont les 3
-matchs de Jean. Les 4 autres sont des passages serrés, où la carte des cases
-libres diffère un peu (0,13 % des cases).
+lancer la comparaison :
+
+```
+python -m simulateur.verifier --court
+python -m simulateur.verifier
+```
+
+La première joue 6 matchs (2 minutes), la seconde 35 (20 minutes). Le
+02/12/2026, à la fin de l'étape 9 : **mêmes gestes et mêmes points dans
+35 matchs sur 35**, dont les 3 matchs de Jean, et des cartes de cases libres
+identiques.
+
+Pour que les deux programmes choisissent le même chemin, les coûts de chemin
+sont des multiples exacts de 1/1024 mm dans les deux. Sans cela, deux chemins
+de même longueur étaient départagés par le dernier chiffre d'une addition, qui
+n'est pas le même en JavaScript et en Python.
 
 Différences avec le vrai robot : pas de caméras (seulement une erreur de
 position de ± 5 mm), pas de glissement des roues, calculs instantanés, et notre

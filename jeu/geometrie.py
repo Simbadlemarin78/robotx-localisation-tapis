@@ -121,6 +121,23 @@ def distance_rects(a, b):
     return max(0.0, ecart)
 
 
+def distance_vraie(a, b):
+    """Vraie distance entre deux rectangles (coin à côté compris ; 0 s'ils se recouvrent)."""
+    if chevauchent(a, b, 0.0):
+        return 0.0
+    A, B = [tuple(c) for c in a.coins()], [tuple(c) for c in b.coins()]
+    d = math.inf
+    for P, Q in ((A, B), (B, A)):
+        for x, y in P:
+            for i in range(4):
+                (x0, y0), (x1, y1) = Q[i], Q[(i + 1) % 4]
+                dx, dy = x1 - x0, y1 - y0
+                n = dx * dx + dy * dy
+                k = 0.0 if n < 1e-9 else max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / n))
+                d = min(d, math.hypot(x - (x0 + k * dx), y - (y0 + k * dy)))
+    return d
+
+
 def dans_rectangle_axes(r, xmin, ymin, xmax, ymax, marge=0.0):
     """Vrai si le rectangle r est entièrement dans la boîte [xmin, xmax] x [ymin, ymax]."""
     c = r.coins()

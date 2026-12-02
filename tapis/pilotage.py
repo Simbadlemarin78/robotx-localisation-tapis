@@ -1,6 +1,7 @@
 """
-Pilotage de la base : estimation de la pose entre deux images, régulateur
-« aller au point », liaison série avec l'Arduino, robot simulé.
+Pilotage de la base : estimation de la pose entre deux images, régulateurs
+« aller au point » et « suivi de chemin », liaison série avec l'Arduino,
+robot simulé.
 
 Repères : table en mm (voir reperes.py) ; vitesses du robot dans SON repère
 (X vers l'avant, Y vers la gauche), en mm/s, rotation en rad/s (positive
@@ -223,6 +224,473 @@ class AllerAuPoint:
         return (vx_r, vy_r, self.w), arrive
 
 
+def _ecart_cap(a, b):
+    """a − b ramené dans [−180, 180[, comme jeu.planificateur.ecart_cap : un
+    demi-tour exact se fait dans le sens que le planificateur a vérifié."""
+    return (a - b + 180.0) % 360.0 - 180.0
+
+
+def _deg(a):
+    """Radians -> degrés, comme moteur.js (math.degrees diffère parfois du dernier chiffre)."""
+    return a * 180 / math.pi
+
+
+class SuiviChemin:
+    """Régulateur qui suit un chemin entier (une liste de poses) SANS s'arrêter à
+    chaque point, pour une base holonome. Même vocabulaire et mêmes limites que
+    AllerAuPoint (a_max, a_freinage, w_max, alpha_max, a_rotation_max, gains).
+
+    - Virages arrondis : avant chaque sommet, la consigne garde sa vitesse et
+      prend la direction du tronçon suivant ; la rampe a_max fait l'arrondi.
+      La vitesse au sommet est choisie pour que le robot ne s'écarte pas du
+      sommet de plus de `ecarts[j]` mm (écart e, demi-angle de virage φ/2 :
+      v = √(2 a e) / sin(φ/2)), et pour que l'arrondi tienne dans la moitié de
+      chaque tronçon.
+    - Profil de vitesse calculé à rebours depuis le but : freinage prévu à
+      a_freinage, en comptant que le robot ne freine pas pendant un arrondi.
+    - Rotation en roulant : sur un tronçon dont les deux bouts n'ont pas le
+      même cap, le cap suit l'avancement ; la vitesse y est limitée pour
+      respecter w_max et |v| × |w| ≤ a_rotation_max. Un tronçon de longueur
+      nulle est une rotation sur place.
+    - Rotations arrondies : à un sommet, le chemin fait changer la vitesse de
+      rotation d'un coup, ce que le robot ne sait pas faire (alpha_max). Le
+      cap visé est donc la moyenne du cap prévu sur ce que le robot parcourt
+      en `lissage_s` secondes, moitié avant, moitié après (_cap_lisse) : il
+      commence à tourner un peu avant le sommet et finit un peu après. Sans
+      cela, son cap s'écartait du cap prévu de 17° (retard au début d'une
+      rotation, dépassement à la fin) ; avec, de 5° au plus.
+    - Écart en travers ramené à zéro par un retour proportionnel ; pas sur les
+      `n_droit` premiers tronçons (recul tout droit après une pose : les
+      pierres encore à bord glissent le long de celle qu'on vient de lâcher).
+    - Arrêt au but : freinage constant puis vitesse proportionnelle à la
+      distance (gain), sans à-coup entre les deux.
+    """
+
+    def __init__(self, v_max=600.0, a_max=400.0, a_freinage=300.0, w_max=1.5, alpha_max=3.0,
+                 a_rotation_max=250.0, gain=2.5, gain_cap=2.5, avance_mm=150.0, ecart_mm=15.0,
+                 ecart_fin_mm=10.0, anticipation_s=0.05, lissage_s=0.5):
+        self.v_max, self.a_max, self.a_freinage = v_max, a_max, a_freinage
+        self.w_max, self.alpha_max, self.a_rotation_max = w_max, alpha_max, a_rotation_max
+        self.gain, self.gain_cap, self.avance_mm = gain, gain_cap, avance_mm
+        self.ecart_mm, self.ecart_fin_mm, self.anticipation_s = ecart_mm, ecart_fin_mm, anticipation_s
+        self.lissage_s = lissage_s
+        self.v_table = (0.0, 0.0)     # dernière consigne de translation (repère table)
+        self.w = 0.0
+        self.troncons = []            # dict p, q, L, dth (rad), rot, ux, uy, vs, sh
+        self.v_sommet = [0.0]         # vitesse permise à chaque sommet
+        self.i = 0                    # tronçon en cours
+        self.tol = (8.0, 2.0)
+        self.virage = None            # arrondi en cours : dict T, reste, vc, d
+        self.n_droit = 0
+        self.plafond = None           # mm/s : vitesse maxi du moment (robot « à l'estime »), ou None
+
+    def reinitialiser(self):
+        self.v_table, self.w, self.virage = (0.0, 0.0), 0.0, None
+
+    def vider(self):
+        self.reinitialiser()
+        self.troncons, self.v_sommet, self.i = [], [0.0], 0
+
+    def suivre(self, chemin, tol=(8.0, 2.0), ecarts=None, n_droit=0):
+        """Nouveau chemin (liste de (x, y, cap°)). Le robot garde son élan."""
+        n = len(chemin) - 1
+        S, vv = [], [0.0] * (n + 1)
+        for i in range(n):
+            p, q = chemin[i], chemin[i + 1]
+            L = math.hypot(q[0] - p[0], q[1] - p[1])
+            dth = math.radians(_ecart_cap(q[2], p[2]))
+            ad, rot = abs(dth), L < 1.0
+            if rot:
+                vs = 0.0
+            elif ad > 1e-4:
+                vs = min(self.v_max, self.w_max * L / ad, math.sqrt(self.a_rotation_max * L / ad))
+            else:
+                vs = self.v_max
+            S.append({"p": p, "q": q, "L": L, "dth": dth, "rot": rot,
+                      "ux": 0.0 if rot else (q[0] - p[0]) / L, "uy": 0.0 if rot else (q[1] - p[1]) / L,
+                      "vs": vs, "sh": 0.0})
+        for j in range(1, n):
+            a, b = S[j - 1], S[j]
+            if a["rot"] or b["rot"]:
+                continue
+            a["sh"] = math.sqrt(max(0.0, (1 - (a["ux"] * b["ux"] + a["uy"] * b["uy"])) / 2))   # sin(demi-angle du virage)
+            vv[j] = min(a["vs"], b["vs"])
+            if a["sh"] > 1e-3:
+                e = ecarts[j] if ecarts is not None else (self.ecart_fin_mm if j == n - 1 else self.ecart_mm)
+                vv[j] = min(vv[j], math.sqrt(2 * self.a_max * e) / a["sh"],
+                            math.sqrt(self.a_max * min(a["L"], b["L"]) / (2 * a["sh"])))
+        # Freinage : pendant qu'il arrondit un virage (v² sh / a mm après le sommet), le robot ne freine pas.
+        f2 = 2 * self.a_freinage
+        for j in range(n - 1, 0, -1):
+            vv[j] = min(vv[j], math.sqrt((S[j]["L"] + vv[j + 1] ** 2 / f2) / (S[j - 1]["sh"] / self.a_max + 1 / f2)))
+        self.troncons, self.v_sommet, self.i, self.tol, self.virage, self.n_droit = S, vv, 0, tol, None, n_droit
+
+    # ----- géométrie du chemin
+    def _avancement(self, p):
+        s = self.troncons[self.i]
+        if s["rot"]:
+            return 0.0
+        return max(0.0, min(s["L"], (p[0] - s["p"][0]) * s["ux"] + (p[1] - s["p"][1]) * s["uy"]))
+
+    @staticmethod
+    def _interpoler(p, q, k):
+        return (p[0] + k * (q[0] - p[0]), p[1] + k * (q[1] - p[1]), p[2] + k * _ecart_cap(q[2], p[2]))
+
+    def pose_a(self, p, d, i_max=10 ** 9):
+        """Pose du chemin à d mm devant le robot (au plus au début du tronçon
+        i_max, ou à la fin), et sommets franchis d'ici là."""
+        S, passes, i = self.troncons, [], self.i
+        if not S:
+            return p, passes
+        x = self._avancement(p)
+        while True:
+            s = S[i]
+            if not s["rot"] and x + d <= s["L"]:
+                return self._interpoler(s["p"], s["q"], (x + d) / s["L"]), passes
+            if i == len(S) - 1 or i + 1 >= i_max:
+                return s["q"], passes
+            if not s["rot"]:
+                d -= s["L"] - x
+            passes.append(s["q"])
+            i += 1
+            x = 0.0
+
+    def borner(self, p, d, i_max=10 ** 9):
+        """Coupe le chemin à d mm devant le robot (au plus au début du tronçon
+        i_max) : le robot s'y arrêtera si on ne lui donne rien d'autre.
+        Renvoie ce point et les sommets franchis d'ici là, comme pose_a."""
+        S = self.troncons
+        if not S:
+            return p, []
+        passes, i, x = [], self.i, self._avancement(p)
+        while True:
+            s = S[i]
+            if not s["rot"] and x + d <= s["L"]:
+                k = (x + d) / s["L"]
+                fin = self._interpoler(s["p"], s["q"], k)
+                dernier = dict(s, q=fin, L=s["L"] * k, dth=s["dth"] * k, sh=0.0)
+                break
+            if i == len(S) - 1 or i + 1 >= i_max:
+                fin, dernier = s["q"], dict(s, sh=0.0)
+                break
+            if not s["rot"]:
+                d -= s["L"] - x
+            passes.append(s["q"])
+            i += 1
+            x = 0.0
+        S = S[:i] + [dernier]
+        n = len(S)
+        vv = list(self.v_sommet[:n]) + [0.0]
+        f2 = 2 * self.a_freinage
+        for j in range(n - 1, 0, -1):
+            vv[j] = min(vv[j], math.sqrt((S[j]["L"] + vv[j + 1] ** 2 / f2) / (S[j - 1]["sh"] / self.a_max + 1 / f2)))
+        self.troncons, self.v_sommet = S, vv
+        return fin, passes
+
+    def _cap_lisse(self, i, x, h):
+        """Cap de référence à x mm du début du tronçon i (peut déborder sur les
+        suivants), et sa variation en rad/mm. Le cap est la moyenne du cap
+        prévu de h mm avant à h mm après cet endroit du chemin. La moyenne ne
+        traverse ni une rotation sur place, ni la fin du recul tout droit
+        (n_droit) : au-delà, le cap compté est celui de la limite."""
+        S, n = self.troncons, len(self.troncons)
+        while i < n - 1 and not S[i]["rot"] and x > S[i]["L"] and not S[i + 1]["rot"]:
+            x -= S[i]["L"]
+            i += 1
+        s = S[i]
+        if s["rot"]:
+            return s["p"][2], 0.0
+        x = max(0.0, min(s["L"], x))
+        cap = s["p"][2] + _deg(s["dth"]) * x / s["L"]
+        if h < 1.0:
+            return cap, (s["dth"] / s["L"] if 0.0 < x < s["L"] else 0.0)
+        # phi : cap prévu à d mm d'ici moins le cap prévu ici (rad) ; A : son intégrale de −h à +h.
+        A, bouts = 0.0, []
+        for sens in (1, -1):
+            phi, reste, k, pos = 0.0, h, i, x
+            while True:
+                t = S[k]
+                l = min(reste, t["L"] - pos if sens > 0 else pos)
+                if l > 0.0:
+                    r = sens * t["dth"] / t["L"]
+                    A += (phi + r * l / 2) * l
+                    phi += r * l
+                    reste -= l
+                suivant = k + sens
+                if (reste <= 1e-9 or suivant < 0 or suivant >= n or S[suivant]["rot"]
+                        or (k < self.n_droit) != (suivant < self.n_droit)):
+                    break
+                k = suivant
+                pos = 0.0 if sens > 0 else S[k]["L"]
+            A += phi * reste
+            bouts.append(phi)
+        return cap + _deg(A / (2 * h)), (bouts[0] - bouts[1]) / (2 * h)
+
+    @staticmethod
+    def _reste_rotation(s, cap):
+        """Rotation sur place : ce qui reste à tourner (degrés), dans le sens
+        prévu par le chemin. Pour un demi-tour, le plus court depuis le cap
+        mesuré peut être l'autre sens, que personne n'a vérifié."""
+        e = _ecart_cap(s["q"][2], cap)
+        if e * s["dth"] < 0 and abs(e) > 90.0:
+            e += math.copysign(360.0, s["dth"])
+        return e
+
+    def _arret(self, d):
+        """Vitesse à d mm du but pour s'y arrêter."""
+        f, g = self.a_freinage, self.gain
+        return g * d if d <= f / (g * g) else math.sqrt(2 * f * d - f * f / (g * g))
+
+    def reste(self, pose):
+        """Ce qui reste du chemin : la pose du robot puis les sommets à venir."""
+        return [pose] + [s["q"] for s in self.troncons[self.i:]]
+
+    # ----- consigne
+    def consigne(self, p, dt):
+        """pose (x, y, cap°) -> (vx, vy, w) dans le repère du robot, et arrivé (bool)."""
+        S, n = self.troncons, len(self.troncons)
+        if not n:
+            return (0.0, 0.0, 0.0), True
+        vx = vy = w = 0.0
+        va = math.hypot(*self.v_table)
+        while self.i < n - 1:                             # passer au tronçon suivant ?
+            s, suiv = S[self.i], S[self.i + 1]
+            if s["rot"]:
+                if abs(_ecart_cap(s["q"][2], p[2])) < 3:
+                    self.i += 1
+                    continue
+                break
+            # Avant une rotation sur place : arrivé à 15 mm. Sinon : assez tôt pour arrondir le virage.
+            if suiv["rot"]:
+                if math.hypot(s["q"][0] - p[0], s["q"][1] - p[1]) < 15:
+                    self.i += 1
+                    continue
+                break
+            r = s["L"] - ((p[0] - s["p"][0]) * s["ux"] + (p[1] - s["p"][1]) * s["uy"])
+            vc = min(va, self.v_sommet[self.i + 1])
+            if r > max(2.0, vc * vc * s["sh"] / self.a_max):
+                break
+            # Virage : la consigne garde sa vitesse et prend la nouvelle direction ; la rampe fait l'arrondi.
+            T = 2 * vc * s["sh"] / self.a_max
+            self.virage = {"T": T, "reste": T, "vc": vc, "d": vc * vc * s["sh"] / self.a_max} if T > dt else None
+            self.i += 1
+        s, dernier = S[self.i], self.i == n - 1
+        d = math.hypot(s["q"][0] - p[0], s["q"][1] - p[1])
+        arrive = dernier and d < self.tol[0] and abs(_ecart_cap(s["q"][2], p[2])) < self.tol[1]
+        if arrive:
+            pass
+        elif s["rot"]:
+            e = math.radians(self._reste_rotation(s, p[2]))
+            v = min(self.v_max, self.gain * d)
+            if d > 1e-6:
+                vx, vy = v * (s["q"][0] - p[0]) / d, v * (s["q"][1] - p[1]) / d
+            w = math.copysign(min(self.w_max, self.gain_cap * abs(e), math.sqrt(2 * self.alpha_max * abs(e))), e)
+        else:
+            x = (p[0] - s["p"][0]) * s["ux"] + (p[1] - s["p"][1]) * s["uy"]
+            r = s["L"] - x
+            lat = (p[1] - s["p"][1]) * s["ux"] - (p[0] - s["p"][0]) * s["uy"]
+            vg = self.virage if self.virage and self.virage["reste"] > 0 else None
+            if vg:
+                vx, vy = vg["vc"] * s["ux"], vg["vc"] * s["uy"]
+                vg["reste"] -= dt
+            else:
+                # Le long de la ligne : la plus grande vitesse qui permet de freiner pour le virage suivant ou pour le but.
+                vs = self.v_sommet[self.i + 1]
+                if dernier:
+                    v = math.copysign(min(s["vs"], self._arret(abs(r))), r)
+                else:
+                    v = min(s["vs"], math.sqrt(vs * vs + 2 * self.a_freinage * max(r - vs * vs * s["sh"] / self.a_max, 0.0)))
+                # En travers : retour sur la ligne.
+                lim = max(0.5 * abs(v), 40.0)
+                vl = 0.0 if self.i < self.n_droit else max(-lim, min(lim, -max(self.gain, va / self.avance_mm) * lat))
+                vx, vy = v * s["ux"] - vl * s["uy"], v * s["uy"] + vl * s["ux"]
+            # Cap prévu à cet endroit du chemin (un peu plus loin : la rotation met du temps à démarrer).
+            # Pendant un arrondi, l'endroit avance régulièrement de d avant le sommet à d après.
+            h = 0.5 * va * self.lissage_s
+            if vg:
+                sg = vg["d"] * (1 - 2 * max(0.0, vg["reste"]) / vg["T"]) + va * self.anticipation_s
+                cap, taux = (self._cap_lisse(self.i - 1, S[self.i - 1]["L"] + sg, h) if sg < 0
+                             else self._cap_lisse(self.i, sg, h))
+            else:
+                cap, taux = self._cap_lisse(self.i, max(0.0, min(s["L"], x)) + va * self.anticipation_s, h)
+            e = math.radians(_ecart_cap(cap, p[2]))
+            wm = self.w_max
+            if va > 1.0:
+                wm = min(wm, max(0.2, self.a_rotation_max / va))
+            corr = math.copysign(min(self.gain_cap * abs(e), math.sqrt(2 * self.alpha_max * abs(e))), e)
+            w = max(-wm, min(wm, va * taux + corr))
+        if self.plafond is not None and math.hypot(vx, vy) > self.plafond:
+            k = self.plafond / math.hypot(vx, vy)
+            vx, vy = vx * k, vy * k
+        dvx, dvy = vx - self.v_table[0], vy - self.v_table[1]
+        m, pas = math.hypot(dvx, dvy), self.a_max * dt
+        if m > pas:
+            dvx, dvy = dvx * pas / m, dvy * pas / m
+        self.v_table = (self.v_table[0] + dvx, self.v_table[1] + dvy)
+        self.w += max(-self.alpha_max * dt, min(self.alpha_max * dt, w - self.w))
+        if arrive:
+            return (0.0, 0.0, 0.0), True
+        cap = math.radians(p[2])
+        c, si = math.cos(cap), math.sin(cap)
+        return (c * self.v_table[0] + si * self.v_table[1], -si * self.v_table[0] + c * self.v_table[1], self.w), False
+
+    def previsions(self, pose, commande, d):
+        """Où sera le robot s'il freine maintenant : 3 poses, jusqu'à d mm plus
+        loin sur son chemin (pour la garde anticollision)."""
+        K = (0.34, 0.67, 1.0)
+        vx, vy, w = commande
+        if not self.troncons:
+            H = max(0.25, math.hypot(vx, vy) / 800 + 0.15)
+            return [integrer(pose, vx, vy, w, H * k) for k in K]
+        s = self.troncons[self.i]
+        if s["rot"]:
+            e = self._reste_rotation(s, pose[2])
+            a = math.degrees(abs(w) * 0.15 + w * w / 8) + 2
+            return [(pose[0], pose[1], pose[2] + math.copysign(min(abs(e), a * k), e)) for k in K]
+        vg = self.virage if self.virage and self.virage["reste"] > 0 else None
+        if vg:                                            # en plein virage : la vitesse tourne peu à peu vers la nouvelle direction
+            x, y = pose[0], pose[1]
+            ux, uy = self.v_table
+            ax, ay = (vg["vc"] * s["ux"] - ux) / vg["reste"], (vg["vc"] * s["uy"] - uy) / vg["reste"]
+            out, l, t, h = [], 0.0, 0.0, 0.02
+            while len(out) < 3 and t < 3:
+                if t < vg["reste"]:
+                    ux, uy = ux + ax * h, uy + ay * h
+                x, y = x + ux * h, y + uy * h
+                l += math.hypot(ux, uy) * h
+                t += h
+                if l >= d * K[len(out)] or math.hypot(ux, uy) < 1:
+                    out.append((x, y, pose[2]))
+            return out
+        o, _ = self.pose_a(pose, 0.0)                     # le robot n'est pas pile sur son chemin : même écart plus loin
+        out = []
+        for k in K:
+            q, _ = self.pose_a(pose, d * k)
+            out.append((q[0] + pose[0] - o[0], q[1] + pose[1] - o[1], q[2] + _ecart_cap(pose[2], o[2])))
+        return out
+
+
+class ConduiteChemin:
+    """Chemins numérotés suivis par SuiviChemin, pour la partie simulée
+    (jeu/partie.py) : elle donne un chemin entier et demande où en est le
+    robot. Commun au vrai robot (scripts/piloter.py) et au robot d'essai
+    (jeu/partie.py, ConducteurSimule). La boucle de commande appelle
+    `consigne` 50 fois par seconde ; la partie appelle le reste depuis un
+    autre fil : tout passe par `verrou`."""
+
+    def __init__(self, v_max=600.0):
+        self.suivi = SuiviChemin(v_max=v_max)
+        self.verrou = threading.RLock()
+        self.numero = 0               # dernier chemin reçu
+        self.numero_arrive = 0        # dernier chemin fini
+        self.numero_annule = 0        # dernier chemin annulé
+        self.fin = None               # dernière pose du chemin en cours (None : pas de chemin)
+        self.debut = 0.0              # pas de mouvement avant cet instant (un geste est en cours)
+        self.entier = None            # chemin entier, mis de côté par borner()
+        self.vitesse_mm_s = 0.0       # vitesse du robot, tenue à jour par la boucle de commande
+
+    def suivre(self, chemin, tol=(8.0, 2.0), debut=0.0, ecarts=None, n_droit=0):
+        """Nouveau chemin (pas de mouvement avant l'instant `debut`). Le robot
+        garde son élan. Renvoie le numéro du chemin."""
+        chemin = [(float(q[0]), float(q[1]), float(q[2])) for q in chemin]
+        with self.verrou:
+            self.suivi.suivre(chemin, tol, ecarts, n_droit)
+            self.fin, self.debut, self.entier = chemin[-1], debut, None
+            self.numero += 1
+            return self.numero
+
+    def etat(self, numero):
+        with self.verrou:
+            if self.numero_annule >= numero:
+                return "annule"
+            return "arrive" if self.numero_arrive >= numero else "en_route"
+
+    def annuler(self):
+        """Plus de chemin : le robot freine (la boucle de commande n'envoie plus rien)."""
+        with self.verrou:
+            self.fin, self.entier, self.numero_annule = None, None, self.numero
+            self.suivi.vider()
+
+    def actif(self):
+        return self.fin is not None
+
+    def vitesse(self):
+        return self.vitesse_mm_s
+
+    def acceleration(self):
+        return self.suivi.a_max
+
+    def freinage(self):
+        return self.suivi.a_freinage
+
+    def segment(self):
+        return self.suivi.i
+
+    def troncon(self, i):
+        with self.verrou:
+            S = self.suivi.troncons
+            return dict(S[i]) if 0 <= i < len(S) else None
+
+    def reste(self, pose):
+        """Ce qui reste du chemin : la pose du robot puis les sommets à venir."""
+        with self.verrou:
+            return self.suivi.reste(pose) if self.fin is not None else [pose]
+
+    def devant(self, pose, d, i_max=10 ** 9):
+        """Les poses du chemin d'ici au point situé d mm plus loin (sans
+        dépasser le début du tronçon i_max)."""
+        with self.verrou:
+            q, passes = self.suivi.pose_a(pose, d, i_max)
+            return [pose] + passes + [q]
+
+    def borner(self, pose, d, i_max=10 ** 9):
+        """Comme `devant`, et le robot ne dépassera pas ce point tant qu'un
+        autre chemin ne lui est pas donné : la partie calcule la suite, ce
+        qui peut prendre du temps sur le Pi. `retablir` annule la coupe."""
+        with self.verrou:
+            if self.fin is None:
+                return [pose]
+            if self.entier is None:
+                self.entier = (self.suivi.troncons, self.suivi.v_sommet, self.fin)
+            q, passes = self.suivi.borner(pose, d, i_max)
+            self.fin = q
+            return [pose] + passes + [q]
+
+    def retablir(self):
+        with self.verrou:
+            if self.entier is not None and self.fin is not None:
+                self.suivi.troncons, self.suivi.v_sommet, self.fin = self.entier
+            self.entier = None
+
+    def previsions(self, pose, commande, d):
+        with self.verrou:
+            return self.suivi.previsions(pose, commande, d)
+
+    def freiner(self):
+        """La garde a refusé la consigne : le régulateur repartira de zéro."""
+        with self.verrou:
+            self.suivi.reinitialiser()
+
+    def consigne(self, pose, dt, t):
+        """(commande, état) : état None (pas de chemin), « attente » (pas
+        avant `debut`), « borne » (au bout d'un chemin coupé : il attend la
+        suite), « arrive » ou « en_route ». Seul « en_route » fait rouler."""
+        zero = (0.0, 0.0, 0.0)
+        with self.verrou:
+            if self.fin is None:
+                return zero, None
+            if t < self.debut:
+                return zero, "attente"
+            commande, arrive = self.suivi.consigne(pose, dt)
+            if not arrive:
+                return commande, "en_route"
+            self.suivi.reinitialiser()
+            if self.entier is not None:
+                return zero, "borne"
+            self.numero_arrive, self.fin = self.numero, None
+            return zero, "arrive"
+
+
 class LiaisonArduino:
     """Liaison USB série avec arduino/base_pilotee/base_pilotee.ino."""
 
@@ -314,9 +782,11 @@ class RobotSimule:
         with self.verrou:
             self.cible = self.vitesse = (0.0, 0.0, 0.0)
 
-    def avancer(self, t):
+    def avancer(self, t, dt=None):
+        """Avance jusqu'à l'instant t. `dt` : pas de temps exact, pour les
+        simulations pas à pas (sinon t moins l'instant précédent)."""
         with self.verrou:
-            dt = max(0.0, t - self.t)
+            dt = max(0.0, t - self.t) if dt is None else dt
             self.t = t
             cible = self.cible if t - self.t_consigne < 0.2 else (0.0, 0.0, 0.0)   # chien de garde
 
