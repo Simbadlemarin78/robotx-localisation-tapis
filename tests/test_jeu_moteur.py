@@ -1,6 +1,7 @@
 """Partie simulée (dossier jeu/) : géométrie, table 2027, pierres, chemins."""
 
 import math
+import random
 
 import pytest
 
@@ -140,3 +141,35 @@ def test_robot_charge_et_adversaire():
     # Adversaire posé sur l'arrivée : pas de chemin.
     m.placer_adversaire(500, 450, 0)
     assert pl.planifier(depart, but, marge_adversaire=150) is None
+
+
+def test_zone_fermee_par_des_pierres():
+    """Arrivée libre mais entourée de pierres : refusée tout de suite, sans explorer la
+    grille (avant le 02/12/2026 : jusqu'à 150 000 cases, 12 s sur le PC)."""
+    m = Monde()
+    for k, p in enumerate(m.pierres[:24]):                  # un anneau de pierres autour de (1500, 1000)
+        a = math.radians(k * 15)
+        p.x, p.y, p.cap, p.etat = 1500 + 560 * math.cos(a), 1000 + 560 * math.sin(a), k * 15 + 90, "posee"
+    pl = Planificateur(m)
+    assert not m.collisions((1500, 1000, 0), 30)
+    assert pl.planifier((500, 1000, 0), (1500, 1000, 0)) is None
+    assert pl.dernier_calcul["noeuds"] == 0
+
+
+def test_verification_rapide_identique_a_la_verification_simple():
+    """_poses_libres (tout un tronçon d'un coup) répond comme Monde.collisions pose par pose."""
+    alea = random.Random(3)
+    m = Monde()
+    m.prendre("droite_avant", [p.id for p in m.carriere("bord_bas_1250")], (1080, 280, 0))
+    m.placer_adversaire(1800, 900, 30)
+    pl = Planificateur(m)
+    vus = {True: 0, False: 0}
+    for _ in range(300):
+        a = (alea.uniform(150, 2850), alea.uniform(150, 1850), alea.uniform(0, 360))
+        b = (a[0] + alea.uniform(-150, 150), a[1] + alea.uniform(-150, 150), a[2])
+        n = max(1, math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / 10))
+        lent = all(pl.libre((a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n, a[2]), 30.0, (), 150.0)
+                   for i in range(n + 1))
+        assert pl.troncon_libre(a, b, 30.0, (), 150.0) == lent
+        vus[lent] += 1
+    assert min(vus.values()) > 30

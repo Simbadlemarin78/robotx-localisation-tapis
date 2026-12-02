@@ -82,22 +82,21 @@ Pour chaque action, le programme :
 
 Essais avec un adversaire **immobile** toute la partie (pilote parfait) :
 
-| Position de l'adversaire | Points |
-|---|---|
-| (2750, 1000), (2100, 1000) ou (1800, 1000) : chez lui ou loin de nous | 60 |
-| (1500, 1000) : centre de la table | 36 |
-| (900, 1000) : devant notre château | 24 |
-| (900, 400), (900, 1300) ou (900, 1600) | 10 (le retour seul) |
-| (900, 700) | 0 |
+| Adversaire en | y = 400 | y = 700 | y = 1000 | y = 1300 | y = 1600 |
+|---|---|---|---|---|---|
+| x = 900 (devant notre château) | 10 | 0 | 24 | 10 | 10 |
+| x = 1200 | 36 | 0 | 34 | 36 | 36 |
+| x = 1500 (milieu de table) | 0 (posé sur une carrière) | 34 | 36 | 44 | 22 (posé sur une carrière) |
+| x = 1800 ou 2100 | 60 | 60 | 60 | 60 | 60 |
 
 **C'est le point faible** : un robot garé devant notre château suffit à nous
 bloquer, car le robot chargé mesure 660 x 560 mm.
 
 ## Limites connues
 
-- **Calcul trop long quand on est coincé.** Avec l'adversaire en (900, 700), le
-  PC a calculé 395 s pour 270 s de partie. Sur le Pi, cela pourrait ralentir la
-  localisation. À corriger avant de jouer avec un adversaire gênant.
+- **Calcul quand on est coincé** (corrigé le 02/12/2026). Avec l'adversaire en
+  (900, 700), le PC calcule 19 s au lieu de 395 s. Avant de chercher un chemin,
+  le programme regarde s'il en existe un. Pas encore mesuré sur le Pi.
 - **Dépassement des 100 s** à 400 mm/s avec caméras simulées (117 s).
 - **Si l'adversaire bouscule l'ordre**, le robot peut faire le quart de tour hors
   du château, et les nouvelles positions peuvent en empêcher d'autres.
