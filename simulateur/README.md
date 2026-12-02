@@ -19,8 +19,112 @@ node simulateur/jouer.cjs rejouer rapport.json
 | `page.html`, `construire.py` | la page ; `python -m simulateur.construire` l'assemble |
 | `jouer.cjs` | joue ou rejoue un match sans page |
 | `verifier.py` | compare `moteur.js` au code du robot |
-| `banc.cjs` | joue 100 matchs et donne la moyenne des points par sorte d'adversaire |
+| `banc_niveaux.cjs`, `bancs/` | banc gradué : 100 matchs en 5 niveaux, du plus facile au plus dur, et les résultats gardés pour chaque version |
+| `banc.cjs` | premier banc : 102 matchs par sorte d'adversaire (aucun, garé, au hasard, vient gêner) |
 | `retours/` | les matchs de Jean (rejouables), pour vérifier qu'une faille corrigée le reste |
+
+## Banc gradué : y a-t-il un vrai progrès ?
+
+`banc_niveaux.cjs` joue 100 matchs, toujours les mêmes, rangés en 5 niveaux de
+20, du plus facile au plus dur. À chaque amélioration, on rejoue les 100 matchs
+et on compare niveau par niveau avec la version d'avant.
+
+| Niveau | Ce que fait l'adversaire | Part du match qu'il passe dans notre moitié de table |
+|---|---|---|
+| 1. reste chez lui | il va et vient dans son tiers de la table (x de 2100 à 2700) | 0 % |
+| 2. s'avance jusqu'au milieu | il va et vient dans sa moitié, jusqu'aux carrières du centre (x de 1700 à 2700) | 0 % |
+| 3. traverse toute la table | il va partout, un nouvel endroit toutes les 4 à 8 s | 50 % |
+| 4. vient nous gêner | après 8 à 28 s, il va et vient devant notre château (x de 800 à 1500) et reste 8 à 22 s à chaque endroit | 65 % |
+| 5. se gare dans notre zone | après 5 à 45 s, il vient se garer devant notre porte ou dans notre château et il y reste ; une fois sur deux, il change de place 20 à 40 s plus tard | 70 % |
+
+Dans tous les matchs : 600 mm/s, 100 s, position mesurée à 5 mm près.
+L'adversaire roule tout droit, sans regarder. Ses ordres sont tirés au sort par
+le banc avec des graines fixes : ils sont les mêmes pour toutes les versions du
+robot. Les 3 matchs de Jean (`retours/`) sont rejoués à la suite, hors total.
+
+[PC] Jouer les 100 matchs avec le code actuel et garder le résultat sous un nom
+(une dizaine de minutes) :
+
+```
+node simulateur/banc_niveaux.cjs --nom etape10
+```
+
+[PC] Comparer avec une version déjà jouée (immédiat) :
+
+```
+node simulateur/banc_niveaux.cjs --comparer etape9 etape10
+```
+
+Les résultats sont gardés dans `simulateur/bancs/`, un fichier par version.
+`--voir etape9` réaffiche un résultat, `-v` ajoute le détail match par match,
+`--moteur fichier.js` joue avec une autre version de `moteur.js`.
+
+Ce que le banc mesure :
+
+| Colonne | Sens |
+|---|---|
+| points | moyenne des points du niveau |
+| à l'arrêt | temps moyen par match où notre robot ne bouge pas, en ne comptant que les arrêts de plus de 3 s (prendre ou poser dure moins de 1 s) |
+| coincé | nombre de matchs avec un arrêt de plus de 10 s |
+| rentré | nombre de matchs finis dans la salle du trône |
+| touche adv. | notre robot touche l'adversaire par son propre mouvement |
+| pierre | notre robot touche une pierre ou le bord |
+| choc en roulant | choc alors que les deux robots roulent |
+| il nous percute | il rentre dans notre robot arrêté |
+
+### Étape 8 puis étape 9 (02/12/2026)
+
+| Niveau | Points | À l'arrêt par match | Coincé (sur 20) | Rentré (sur 20) |
+|---|---|---|---|---|
+| 1. reste chez lui | 60,0 puis **89,0** | 0 s puis 0 s | 0 puis 0 | 20 puis 20 |
+| 2. s'avance jusqu'au milieu | 59,7 puis **83,9** | 0 s puis 3 s | 0 puis 1 | 20 puis 19 |
+| 3. traverse toute la table | 34,2 puis **53,1** | 20 s puis 17 s | 10 puis 9 | 9 puis 14 |
+| 4. vient nous gêner | 33,0 puis **47,6** | 27 s puis 28 s | 15 puis 13 | 11 puis 12 |
+| 5. se gare dans notre zone | 19,6 puis **35,4** | 45 s puis 45 s | 18 puis 20 | 10 puis 2 |
+| **Les 100 matchs** | 41,3 puis **61,8** | 18 s puis 18 s | 43 puis 43 | 70 puis 67 |
+| Les 3 matchs de Jean | 34,7 puis 29,0 | 24 s puis 50 s | 2 puis 3 (sur 3) | 3 puis 0 (sur 3) |
+
+- **Points : mieux à tous les niveaux.** Match par match, l'étape 9 fait mieux
+  dans 88 matchs sur 100, pareil dans 1, moins bien dans 11.
+- **Temps à l'arrêt : aucun progrès.** Dès que l'adversaire vient de notre
+  côté, le robot reste arrêté 17 à 45 s par match, comme à l'étape 8.
+- **Retour à la maison : moins bien au niveau 5** (10 matchs sur 20, puis 2).
+  Chargé de 15 pierres, le robot ne passe plus quand l'adversaire est garé
+  devant la porte.
+- Chocs sur les 100 matchs : notre robot touche l'adversaire 37 fois puis 22,
+  chocs en roulant 87 puis 66, l'adversaire nous percute à l'arrêt 88 fois
+  puis 89.
+- La colonne « pierre » ne se compare pas entre ces deux étapes : le
+  simulateur de l'étape 8 comptait un contact à partir de 3 mm, celui de
+  l'étape 9 à partir de 10 mm pour la pile que le robot est en train de
+  prendre (31 puis 3).
+
+### De combien une moyenne bouge toute seule
+
+Un match dépend du tirage de l'erreur de position : le même code, rejoué avec
+un autre tirage (`--graine 1000`, `--graine 2000`), ne donne pas exactement les
+mêmes points. Mesuré sur l'étape 9, 3 tirages :
+
+| Niveau | Points des 3 tirages |
+|---|---|
+| 1 | 89,0 / 89,0 / 89,0 |
+| 2 | 83,9 / 84,8 / 85,8 |
+| 3 | 53,1 / 48,6 / 51,5 |
+| 4 | 47,6 / 53,2 / 46,2 |
+| 5 | 35,4 / 32,6 / 36,0 |
+| Les 100 matchs | 61,8 / 61,7 / 61,7 |
+
+Le temps à l'arrêt sur les 100 matchs a donné 18,5 / 18,0 / 18,4 s, le nombre
+de fois où notre robot touche l'adversaire 22 / 12 / 24.
+
+Règle pratique : sur un seul niveau, un écart de moins de 7 points ne prouve
+rien. Sur les 100 matchs, un écart de plus de 2 points est un vrai changement.
+Dans le doute, rejouer les deux versions avec `--graine 1000`.
+
+Le banc joue avec `moteur.js`. Le code Python du robot prend les mêmes
+décisions tant que la comparaison ci-dessous passe.
+
+## Tenir `moteur.js` à jour
 
 **À chaque changement de `jeu/`, reporter le changement dans `moteur.js`** puis
 lancer la comparaison :

@@ -149,8 +149,33 @@ erreur de position de 5 mm), avec les mêmes ordres pour l'adversaire à chaque
 
 Pour refaire la mesure : `node simulateur/banc.cjs`.
 
+### Banc gradué, du plus facile au plus dur
+
+100 autres matchs, toujours les mêmes, en 5 niveaux de 20 selon ce que fait
+l'adversaire. C'est la mesure à refaire à chaque amélioration
+(`node simulateur/banc_niveaux.cjs`, expliqué dans `simulateur/README.md`).
+Étape 8 puis étape 9 :
+
+| Niveau | Points | À l'arrêt par match | Rentré (sur 20) |
+|---|---|---|---|
+| 1. il reste chez lui | 60,0 puis 89,0 | 0 s puis 0 s | 20 puis 20 |
+| 2. il s'avance jusqu'au milieu | 59,7 puis 83,9 | 0 s puis 3 s | 20 puis 19 |
+| 3. il traverse toute la table | 34,2 puis 53,1 | 20 s puis 17 s | 9 puis 14 |
+| 4. il vient nous gêner devant notre château | 33,0 puis 47,6 | 27 s puis 28 s | 11 puis 12 |
+| 5. il se gare dans notre zone | 19,6 puis 35,4 | 45 s puis 45 s | 10 puis 2 |
+| Les 100 matchs | 41,3 puis 61,8 | 18 s puis 18 s | 70 puis 67 |
+
+« À l'arrêt » ne compte que les arrêts de plus de 3 s. Les points montent à
+tous les niveaux (88 matchs sur 100 font mieux, 11 font moins bien). Le temps
+à l'arrêt ne baisse pas.
+
 ## Limites connues
 
+- **Le robot s'arrête autant qu'à l'étape 8.** Sur le banc gradué, dès que
+  l'adversaire vient de notre côté (niveaux 3 à 5), le robot reste arrêté 17 à
+  45 s par match, et 43 matchs sur 100 ont un arrêt de plus de 10 s, comme
+  avant. Au niveau 5 (adversaire garé dans notre zone), il ne rentre que dans
+  2 matchs sur 20, contre 10 à l'étape 8.
 - **Adversaire garé dans notre porte ou juste devant.** Le robot chargé
   mesure jusqu'à 660 x 560 mm : il ne passe plus. Il pose ce qu'il peut, puis
   il attend, parfois sans pouvoir rentrer. C'est le cas des matchs 1 et 2 de
