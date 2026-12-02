@@ -512,6 +512,9 @@ class Pilote:
                 return "annule"
             return "arrive" if self.numero_arrive >= numero else "en_route"
 
+    def vitesse_max(self):
+        return self.controleur.v_max
+
     def arreter_match(self):
         self._arreter("partie : arrêt")
 
@@ -775,8 +778,8 @@ def main():
                     help="simulation : tremblement des poses caméra à l'arrêt (mm)")
     ap.add_argument("--jeu", choices=("jaune", "bleu"),
                     help="partie simulée : pierres et robot adverse virtuels (dossier jeu/), notre couleur")
-    ap.add_argument("--duree-match", type=float, default=0.0,
-                    help="partie simulée : durée du match en s (100 = règlement ; 0 = sans limite)")
+    ap.add_argument("--duree-match", type=float, default=100.0,
+                    help="partie simulée : durée du match en s (100 = règlement ; 0 = sans limite, essais)")
     ap.add_argument("--config-jeu", default=None, help="partie simulée : fichier de config (défaut config/jeu.json)")
     ap.add_argument("--demarrer-partie", action="store_true",
                     help="partie simulée : démarrer dès que le robot est localisé, quitter à la fin (essais)")

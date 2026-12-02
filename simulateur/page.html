@@ -1,0 +1,214 @@
+<meta charset="utf-8">
+<title>Simulateur de match</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap">
+<style>
+/* VOICE outil de travail : on joue, on repère, on signale
+   IDEA la table d'arbitrage d'un match, vue du dessus
+   PICTURE le tapis 2027 en grand, pierres et robots à l'échelle
+   COLOUR fond vert nuit ou blanc, jaune = nous, violet = l'adversaire
+   TYPE Barlow Condensed + Barlow
+   LAYOUT tapis à gauche, commandes à droite ; sur téléphone, score, tapis, commandes */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#10160f);--ink:light-dark(#17210f,#eef3e8);--doux:light-dark(#566150,#a3b09a);--bord:light-dark(#cfd8c8,#33402c);--champ:light-dark(#eff4ea,#1a2317);--nous:light-dark(#9a7a00,#f2c500);--adv:light-dark(#6d28d9,#b794f6);--stop:#c92a2a;--go:light-dark(#2b6a1f,#4f9d3d)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,system-ui,sans-serif;overflow-x:clip;padding-block:14px;padding-left:max(2vw,16px,env(safe-area-inset-left,0px));padding-right:max(2vw,16px,env(safe-area-inset-right,0px))}
+h1{font:700 32px/1.05 "Barlow Condensed",sans-serif;margin:0}
+header{display:flex;flex-wrap:wrap;gap:6px 26px;align-items:baseline;margin-bottom:10px}
+.chiffre{font:700 32px/1.05 "Barlow Condensed",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+.chiffre small{font:500 15px Barlow,sans-serif;color:var(--doux);margin-left:5px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:18px;align-items:start;max-width:1560px}
+canvas{width:100%;aspect-ratio:3/2;display:block;touch-action:none;cursor:crosshair;border-radius:6px;background:#3f7a1f}
+.rang{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+button,select,textarea,input[type=range]{font:inherit;color:inherit}
+button,select{min-height:44px;padding:0 14px;border:1px solid var(--bord);border-radius:6px;background:var(--champ);cursor:pointer}
+button:hover{border-color:var(--ink)}
+button:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--adv);outline-offset:1px}
+button.fort{background:var(--go);border-color:var(--go);color:#fff;font-weight:600}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:disabled{opacity:.45;cursor:default}
+aside{display:grid;gap:16px}
+h2{font:700 20px/1.1 "Barlow Condensed",sans-serif;margin:0 0 6px}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:0}
+dt{color:var(--doux)}
+dd{margin:0;text-align:right;font-weight:500}
+#statut{min-height:2.9em;margin:0 0 6px;font-weight:600}
+textarea{width:100%;min-height:64px;padding:8px 10px;border:1px solid var(--bord);border-radius:6px;background:var(--champ);resize:vertical}
+ol,ul{margin:0;padding:0;list-style:none}
+.journal{max-height:190px;overflow:auto;font-size:14px;border-top:1px solid var(--bord)}
+.journal li{display:grid;grid-template-columns:52px minmax(0,1fr);padding:4px 0;border-bottom:1px solid var(--bord)}
+.journal span:first-child{color:var(--doux);font-variant-numeric:tabular-nums}
+.journal .choc{color:var(--stop);font-weight:600}
+:root[data-theme=dark] .journal .choc{color:#ff8a8a}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .journal .choc{color:#ff8a8a}}
+#fautes li{display:flex;gap:8px;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--bord);font-size:15px}
+#fautes button{min-height:30px;padding:0 8px}
+#revoir{flex:1 1 220px;accent-color:var(--adv);min-height:44px}
+label.champ{display:grid;gap:3px;flex:1 1 130px;font-size:14px;color:var(--doux)}
+label.champ select{color:var(--ink);font-size:16px}
+summary{cursor:pointer;min-height:36px;font-weight:600}
+.note{color:var(--doux);font-size:14px;margin:6px 0 0}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){h1{font-size:26px;width:100%}.chiffre{font-size:26px}}
+</style>
+<header>
+  <h1>Simulateur de match</h1>
+  <div class="chiffre"><span id="temps">0,0</span><small>s sur 100</small></div>
+  <div class="chiffre"><span id="points">0</span><small>points</small></div>
+  <div class="chiffre"><span id="dist">–</span><small>cm entre les robots</small></div>
+</header>
+<main>
+  <section>
+    <canvas id="tapis" width="1500" height="1000" aria-label="Table de jeu vue de dessus"></canvas>
+    <div class="rang">
+      <button class="fort" id="lancer">Lancer le match</button>
+      <button id="nouveau">Recommencer</button>
+      <button id="arretAdv">Arrêter l'adversaire</button>
+      <span role="group" aria-label="Vitesse du temps"><button data-x="1" aria-pressed="true">×1</button> <button data-x="2" aria-pressed="false">×2</button> <button data-x="4" aria-pressed="false">×4</button></span>
+    </div>
+    <div class="rang"><label for="revoir">Revoir</label><input type="range" id="revoir" min="0" max="0" value="0" disabled></div>
+    <p class="note">Le robot <b>violet</b> est à toi : clique pour l'envoyer à un point, ou glisse pour choisir aussi sa direction. Le robot rouge joue tout seul.</p>
+  </section>
+  <aside>
+    <section>
+      <h2>Notre robot</h2>
+      <p id="statut"></p>
+      <dl><dt>Action</dt><dd id="num"></dd><dt>Distance la plus courte</dt><dd id="min">–</dd><dt>Contacts</dt><dd id="contacts">0</dd></dl>
+    </section>
+    <section>
+      <h2>Signaler une faille</h2>
+      <textarea id="texte" aria-label="Ce que tu as vu" placeholder="Ce que le robot aurait dû faire"></textarea>
+      <div class="rang"><button id="noter">Noter ce moment</button><button class="fort" id="copier">Copier pour Claude</button></div>
+      <ul id="fautes"></ul>
+      <p class="note" id="copie" role="status">La copie contient tes ordres : le match peut être rejoué à l'identique.</p>
+      <textarea id="secours" hidden readonly aria-label="Rapport à copier"></textarea>
+    </section>
+    <section><h2>Déroulé</h2><ol class="journal" id="journal"></ol></section>
+    <details>
+      <summary>Réglages (au prochain match)</summary>
+      <div class="rang">
+        <label class="champ">Notre couleur<select id="couleur"><option value="jaune">Jaune</option><option value="bleu">Bleu</option></select></label>
+        <label class="champ">Notre vitesse<select id="vitesse"><option value="600">600 mm/s</option><option value="400">400 mm/s</option><option value="200">200 mm/s</option></select></label>
+        <label class="champ">Vitesse adverse<select id="vadv"><option value="600">600 mm/s</option><option value="300">300 mm/s</option><option value="1000">1000 mm/s</option></select></label>
+        <label class="champ">Localisation<select id="bruit"><option value="5">Comme en vrai (± 5 mm)</option><option value="0">Parfaite</option><option value="15">Mauvaise (± 15 mm)</option></select></label>
+      </div>
+    </details>
+  </aside>
+</main>
+<script>
+/*MOTEUR*/
+</script>
+<script>
+{
+const $ = id => document.getElementById(id), M = Moteur, cv = $('tapis'), cx = cv.getContext('2d'), K = 0.5;
+const fond = new Image(); fond.src = '/*CARTE*/'; fond.onload = () => dessiner();
+let m, marche = false, fois = 1, reste = 0, avant = 0, film = [], vue = null, fautes = [], glisse = null, nJournal = -1;
+const px = (x, y) => [x * K, (M.TY - y) * K], fr = (v, n = 1) => v.toFixed(n).replace('.', ',');
+const options = () => ({ couleur: $('couleur').value, vitesse: +$('vitesse').value, vitesseAdv: +$('vadv').value, bruit: +$('bruit').value, graine: 1 + Math.floor(Math.random() * 1e6) });
+function neuf(o) {
+  m = new M.Match(o || options()); m.adv.base.vmax = Math.max(600, m.o.vitesseAdv);
+  marche = false; film = [m.image()]; vue = null; fautes = []; nJournal = -1; reste = 0;
+  $('texte').value = ''; $('secours').hidden = true; listeFautes(); maj();
+}
+function boucle(t) {
+  const d = Math.min(0.1, (t - avant) / 1000); avant = t;
+  if (marche) {
+    reste = Math.min(reste + d * fois, 0.1 * fois);
+    while (reste >= m.dt) { reste -= m.dt; if (!m.pas()) { marche = false; film.push(m.image()); break; } if (Math.round(m.t / m.dt) % 5 === 0) film.push(m.image()); }
+    maj();
+  }
+  requestAnimationFrame(boucle);
+}
+function rectangle(r, plein, trait, l) {
+  cx.beginPath(); M.coins(r).forEach(([x, y], i) => { const p = px(x, y); i ? cx.lineTo(...p) : cx.moveTo(...p); }); cx.closePath();
+  if (plein) { cx.fillStyle = plein; cx.fill(); } if (trait) { cx.strokeStyle = trait; cx.lineWidth = l; cx.stroke(); }
+}
+function fleche(x, y, cap, L, c, l = 4) {
+  const a = cap * Math.PI / 180, [u, v] = px(x, y), [p, q] = px(x + L * Math.cos(a), y + L * Math.sin(a)), b = Math.atan2(q - v, p - u);
+  cx.strokeStyle = cx.fillStyle = c; cx.lineWidth = l; cx.beginPath(); cx.moveTo(u, v); cx.lineTo(p, q); cx.stroke();
+  cx.beginPath(); cx.moveTo(p + 8 * Math.cos(b), q + 8 * Math.sin(b)); cx.lineTo(p - 12 * Math.cos(b - .5), q - 12 * Math.sin(b - .5)); cx.lineTo(p - 12 * Math.cos(b + .5), q - 12 * Math.sin(b + .5)); cx.fill();
+}
+function dessiner() {
+  if (!m) return;
+  const f = vue || m.image();
+  cx.clearRect(0, 0, 1500, 1000); if (fond.complete && fond.naturalWidth) cx.drawImage(fond, 0, 0, 1500, 1000);
+  for (const c of ['jaune', 'bleu']) {
+    const n = c === m.o.couleur, t = n ? '#fff' : 'rgba(255,255,255,.35)';
+    for (const z of Object.values(M.murs(c))) rectangle(z, null, t, n ? 2 : 1);
+    for (const [x, y] of Object.values(M.tours(c))) { cx.beginPath(); cx.arc(...px(x, y), 50, 0, 7); cx.strokeStyle = t; cx.lineWidth = n ? 2 : 1; cx.stroke(); }
+  }
+  f.pierres.slice().sort((a, b) => a[5] - b[5]).forEach(([x, y, cap, d, e]) => rectangle(M.rect(x, y, d ? 110 : 320, 110, cap), ['#d9b38c', '#f59e0b', '#63c26d'][e], '#2a1f12', 1.5));
+  if (f.chemin.length > 1) { cx.setLineDash([12, 8]); cx.strokeStyle = '#fff'; cx.lineWidth = 3; cx.beginPath(); f.chemin.forEach((p, i) => i ? cx.lineTo(...px(p[0], p[1])) : cx.moveTo(...px(p[0], p[1]))); cx.stroke(); }
+  if (f.but) { cx.setLineDash([5, 6]); rectangle(M.rect(f.but[0], f.but[1], 230, 340, f.but[2]), null, '#fff', 2); }
+  cx.setLineDash([]);
+  f.hitbox.forEach((r, i) => rectangle(r, i ? null : 'rgba(229,50,50,.75)', '#e53232', 3));
+  fleche(f.pose[0], f.pose[1], f.pose[2], 140, '#fff');
+  if (f.adv) {
+    const c = !vue && m.adv.cible;
+    if (c) { const a = px(f.adv[0], f.adv[1]), b = px(c[0], c[1]); cx.setLineDash([4, 6]); cx.strokeStyle = '#d6bcfa'; cx.lineWidth = 3; cx.beginPath(); cx.moveTo(...a); cx.lineTo(...b); cx.stroke(); cx.setLineDash([]); fleche(c[0], c[1], c[2], 150, '#d6bcfa'); }
+    rectangle(M.rect(f.adv[0], f.adv[1], ...M.CONFIG.adversaire, f.adv[2]), 'rgba(124,58,237,.85)', '#d6bcfa', 3);
+    fleche(f.adv[0], f.adv[1], f.adv[2], 120, '#fff');
+  }
+  if (glisse && glisse.b) { const [a, b] = [glisse.a, glisse.b]; fleche(a[0], a[1], Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI, Math.hypot(b[0] - a[0], b[1] - a[1]), '#fff', 5); }
+}
+function maj() {
+  const p = m.partie, f = vue || null, fini = p.etat === 'finie';
+  $('temps').textContent = fr(f ? f.t : m.t); $('points').textContent = (f ? f.score : p.scoreFinal || p.monde.score(null)).total;
+  const d = f ? f.dist : m.dist; $('dist').textContent = d === undefined ? '–' : fr(d / 10, 0);
+  $('statut').textContent = f ? f.statut : fini ? `Match terminé : ${p.raisonFin}.` : m.t === 0 ? 'Prêt dans sa salle du trône.' : p.statut;
+  $('num').textContent = fini ? 'fini' : `${Math.min(p.i + 1, p.actions.length)} sur ${p.actions.length}`;
+  $('min').textContent = isFinite(m.distMin) ? `${fr(m.distMin / 10)} cm à ${fr(m.tDistMin, 0)} s` : '–';
+  $('contacts').textContent = m.contacts.length;
+  $('lancer').textContent = fini ? 'Match terminé' : marche ? 'Pause' : m.t ? 'Reprendre' : 'Lancer le match'; $('lancer').disabled = fini;
+  const r = $('revoir'); r.max = film.length - 1; r.disabled = marche || film.length < 2; if (!vue) r.value = film.length - 1;
+  if (p.evenements.length !== nJournal) {
+    nJournal = p.evenements.length;
+    $('journal').replaceChildren(...p.evenements.slice().reverse().map(([t, x]) => {
+      const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span');
+      a.textContent = fr(t) + ' s'; b.textContent = x; if (x.startsWith('CONTACT')) b.className = 'choc'; li.append(a, b); return li;
+    }));
+  }
+  dessiner();
+}
+function listeFautes() {
+  $('fautes').replaceChildren(...fautes.map((f, i) => {
+    const li = document.createElement('li'), s = document.createElement('span'), b = document.createElement('button');
+    s.textContent = `${fr(f.t)} s : ${f.texte}`; b.textContent = 'Effacer'; b.onclick = () => { fautes.splice(i, 1); listeFautes(); }; li.append(s, b); return li;
+  }));
+}
+function noter() {
+  const f = vue || m.image(), t = $('texte').value.trim() || 'sans commentaire', r = a => a && a.map(Math.round);
+  fautes.push({ t: Math.round(f.t * 10) / 10, texte: t, nous: r(f.pose), adversaire: r(f.adv), robot: f.statut }); $('texte').value = ''; listeFautes();
+}
+const depuis = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * M.TX / r.width, M.TY - (e.clientY - r.top) * M.TY / r.height]; };
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); glisse = { a: depuis(e), b: null }; };
+cv.onpointermove = e => { if (glisse) { glisse.b = depuis(e); if (!marche) dessiner(); } };
+cv.onpointercancel = () => { glisse = null; };
+cv.onpointerup = e => {
+  if (!glisse) return;
+  const a = glisse.a, b = depuis(e), L = Math.hypot(b[0] - a[0], b[1] - a[1]); glisse = null;
+  if (m.partie.etat === 'finie') return;
+  vue = null; m.ordre(a[0], a[1], L > 60 ? Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI : null);
+  if (m.t === 0) { marche = true; } maj();
+};
+const basculer = () => { if (m.partie.etat !== 'finie') { vue = null; marche = !marche; maj(); } };
+$('lancer').onclick = basculer; $('nouveau').onclick = () => neuf(); $('noter').onclick = noter;
+$('arretAdv').onclick = () => { const p = m.adv.base.pose; if (m.partie.etat !== 'finie') m.ordre(p[0], p[1], p[2]); maj(); };
+document.querySelectorAll('[data-x]').forEach(b => b.onclick = () => { fois = +b.dataset.x; document.querySelectorAll('[data-x]').forEach(c => c.setAttribute('aria-pressed', c === b)); });
+$('revoir').oninput = e => { vue = film[+e.target.value] || null; if (+e.target.value === film.length - 1) vue = null; maj(); };
+document.addEventListener('keydown', e => { if (e.code === 'Space' && !/TEXTAREA|SELECT|BUTTON|INPUT|SUMMARY/.test(e.target.tagName)) { e.preventDefault(); basculer(); } });
+$('copier').onclick = async () => {
+  if ($('texte').value.trim()) noter();
+  const r = m.rapport(), x = `Retour du simulateur de match\n${fautes.map(f => `- à ${fr(f.t)} s : ${f.texte} (nous ${f.nous}, adversaire ${f.adversaire}, le robot faisait : ${f.robot})`).join('\n') || '- aucune faille notée'}\nRésultat : ${r.points} points en ${fr(r.duree)} s, ${r.contacts.length} contact(s), distance la plus courte ${r.distMin} mm\n` + '```json\n' + JSON.stringify({ ...r, fautes, evenements: undefined }) + '\n```';
+  try { await navigator.clipboard.writeText(x); $('copie').textContent = 'Copié. Colle-le dans la conversation avec Claude.'; }
+  catch (e) { const s = $('secours'); s.hidden = false; s.value = x; s.focus(); s.select(); $('copie').textContent = 'Copie bloquée par le navigateur : le texte est sélectionné ci-dessous, copie-le à la main.'; }
+};
+function demarrer(d) {
+  if (d && d.rapport) { neuf(d.rapport.options); try { m = M.Match.rejouer(d.rapport); film = [m.image()]; fautes = d.fautes || []; listeFautes(); } catch (e) { neuf(); } maj(); } else neuf();
+  requestAnimationFrame(t => { avant = t; boucle(t); });
+}
+window.claude?.hot?.snapshot(() => ({ rapport: m.rapport(), fautes }));
+window.claude?.hot?.ready ? window.claude.hot.ready(demarrer) : demarrer(window.claude?.hot?.data ?? {});
+}
+</script>

@@ -27,7 +27,7 @@ import math
 import threading
 import time
 
-from tapis.pilotage import integrer
+from tapis.pilotage import AllerAuPoint, RobotSimule, integrer
 
 from . import table2027 as T
 from .geometrie import chevauchent, distance_rects
@@ -36,6 +36,7 @@ from .planificateur import Planificateur, ecart_cap, interpoler
 from .strategie import (Action, distance_table, pose_approche, poses_poser, poses_prendre, poses_retour,
                         strategie)
 
+DUREE_MATCH_S = 100.0          # règlement : tout s'arrête ; 0 = sans limite (essais seulement)
 TEMPS_ACTION_S = 0.6           # ventouses qui aspirent ou relâchent
 TEMPS_BASCULE_S = 1.0          # quart de tour de la came
 REESSAI_S = 0.5                # bloqué : nouvel essai de chemin
@@ -46,7 +47,7 @@ TOL_ACTION = (5.0, 2.0)        # pose où l'on prend / pose
 
 
 class Partie:
-    def __init__(self, conducteur, couleur="jaune", config=None, duree_match=0.0, actions=None,
+    def __init__(self, conducteur, couleur="jaune", config=None, duree_match=DUREE_MATCH_S, actions=None,
                  journal=None):
         self.cond = conducteur
         self.verrou = threading.RLock()
@@ -172,9 +173,19 @@ class Partie:
                 self.pause()
 
     # ===================================================== la garde
-    def mouvement_autorise(self, pose, commande):
-        """Faux (et la raison) si cette consigne amène le robot sur une pierre
-        ou trop près de l'adversaire dans le temps qu'il lui faut pour freiner."""
+    def temps_ecoule(self, t=None):
+        """Vrai dès que les 100 s du match sont passées."""
+        t = time.monotonic() if t is None else t
+        return (self.etat == "en_cours" and self.mode == "match" and self.duree_match > 0
+                and self.t0 is not None and t - self.t0 >= self.duree_match)
+
+    def mouvement_autorise(self, pose, commande, t=None):
+        """Faux (et la raison) si le match est fini, ou si cette consigne amène
+        le robot sur une pierre ou trop près de l'adversaire dans le temps
+        qu'il lui faut pour freiner. Appelée à chaque consigne : le robot
+        s'arrête donc à 100 s même si un calcul de chemin est en cours."""
+        if self.temps_ecoule(t):
+            return False, "fin du match"
         if pose is None:
             return True, None
         vx, vy, w = commande
@@ -537,9 +548,12 @@ class Partie:
         self.note(self.statut, t)
 
     def _temps_retour(self, pose):
+        """Temps estimé pour rentrer (10 points) : la moitié de la vitesse max
+        en moyenne, plus 5 s (demi-tour, accélérations, calcul)."""
         x0, y0, x1, y1 = T.salle_du_trone(self.monde.couleur)
         d = math.hypot((x0 + x1) / 2 - pose[0], (y0 + y1) / 2 - pose[1])
-        return d / 150.0 + 8.0
+        v = self.cond.vitesse_max() if hasattr(self.cond, "vitesse_max") else 400.0
+        return d / max(50.0, 0.5 * v) + 5.0
 
     def _forcer_retour(self, t):
         self.retour_force = True
@@ -620,7 +634,7 @@ class ConducteurIdeal:
     vitesse constante (translation puis rotation, comme le vrai quand le
     chemin ne mélange pas les deux) et arrive exactement."""
 
-    def __init__(self, pose, vitesse=400.0, vitesse_rot=2.0):
+    def __init__(self, pose, vitesse=600.0, vitesse_rot=2.0):
         self.pose = tuple(pose)
         self.v, self.w = vitesse, vitesse_rot
         self.numero, self.arrive, self.annule = 0, 0, 0
@@ -629,6 +643,9 @@ class ConducteurIdeal:
 
     def pose_actuelle(self):
         return self.pose
+
+    def vitesse_max(self):
+        return self.v
 
     def aller(self, x, y, cap, tol_mm=5.0, tol_deg=2.0):
         self.numero += 1
@@ -663,3 +680,44 @@ class ConducteurIdeal:
             self.pose = (cx, cy, ccap % 360.0)
             self.arrive = self.numero
             self.cible = None
+
+
+class ConducteurRealiste(ConducteurIdeal):
+    """Comme le vrai robot, sans les caméras : le régulateur de piloter.py
+    (AllerAuPoint), les rampes de l'Arduino (RobotSimule) et la garde à
+    chaque consigne. Il accélère, freine et s'arrête à chaque coin."""
+
+    def __init__(self, pose, vitesse=600.0, garde=None, t=0.0):
+        super().__init__(pose, vitesse)
+        self.regulateur = AllerAuPoint(v_max=vitesse)
+        self.robot = RobotSimule(pose, glissement=(0.0, 0.0, 0.0), bruit=0.0)
+        self.robot.t = t
+        self.garde, self.evitements = garde, 0
+
+    def aller(self, x, y, cap, tol_mm=5.0, tol_deg=2.0):
+        self.regulateur.tol_mm, self.regulateur.tol_deg = tol_mm, tol_deg
+        self.regulateur.reinitialiser()
+        return super().aller(x, y, cap)
+
+    def arreter_match(self):
+        super().arreter_match()
+        self.regulateur.reinitialiser()
+        self.robot.arreter()
+
+    def avancer(self, dt, t=None):
+        t = self.robot.t + dt if t is None else t
+        if self.cible is not None:
+            commande, arrive = self.regulateur.consigne(self.pose, self.cible, dt)
+            if arrive:
+                self.arrive, self.cible = self.numero, None
+                self.regulateur.reinitialiser()
+                self.robot.arreter()
+            else:
+                if self.garde is not None and not self.garde(self.pose, commande, t)[0]:
+                    self.evitements += 1
+                    self.regulateur.reinitialiser()
+                    commande = (0.0, 0.0, 0.0)
+                self.robot.envoyer(*commande)
+        self.robot.avancer(t)
+        self.pose = self.robot.pose_vraie
+        self.trace.append(self.pose)

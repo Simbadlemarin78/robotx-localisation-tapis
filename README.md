@@ -183,6 +183,8 @@ Analyser un essai (simulation ou vrai robot) : `python -m scripts.analyser_pilot
 ## Partie simulée sur le vrai robot (02/12/2026)
 
 La stratégie (quelles actions, dans quel ordre, pourquoi) : [jeu/README.md](jeu/README.md).
+Jouer contre notre robot en ligne : [simulateur/README.md](simulateur/README.md).
+À 100 s, le robot s'arrête là où il est.
 
 Le vrai robot roule sur le vrai tapis ; les **30 pierres** et le **robot
 adverse** sont **virtuels** : ils n'existent que dans le programme et sur la
@@ -207,14 +209,14 @@ cherche le chemin le plus court (A* en x, y, cap ; translations et rotations
 sur place seulement, ce que la base mecanum fait exactement), arrive en ligne
 droite sur les 200 derniers mm, prend ou pose, et recule. Une **garde**
 vérifie chaque consigne 50 fois par seconde avant de l'envoyer à l'Arduino :
-si le robot allait toucher une pierre ou s'approcher à moins de 60 mm de
+si le robot allait toucher une pierre ou s'approcher à moins de 50 mm de
 l'adversaire, il freine (évitement). Si l'adversaire coupe le chemin, le
 robot en cherche un autre ; s'il bloque l'action, le robot fait d'abord
 l'action suivante possible, sinon il attend (et abandonne l'action au bout de 30 s).
 
 [PC] Sans robot (caméras et robot simulés), puis http://localhost:8000 :
 ```
-python -m scripts.piloter --simulation --depart 250 1000 0 --jeu jaune --vmax 300
+python -m scripts.piloter --simulation --depart 250 1000 0 --jeu jaune --vmax 600
 ```
 [PC] Partie en accéléré, sans caméra (vérifie qu'aucune pierre ne se touche, dessine `donnees/jeu/partie_jaune.png`) :
 ```
@@ -228,8 +230,7 @@ http://172.20.10.7:8000 et bouton « Démarrer » :
 python3 -m scripts.piloter --port /dev/ttyACM0 --depart 250 1000 0 --jeu jaune --vmax 200
 ```
 Sur la page : « Démarrer », « Pause » (ou STOP), « Remettre les pierres »,
-couleur, durée (sans limite, ou match de 100 s : retour forcé à la salle du
-trône avant la fin), case « Robot adverse sur la table ». Hors match, un clic
+couleur, case « Robot adverse sur la table ». Hors match, un clic
 sur la carte envoie le robot en contournant les pierres. À la fin,
 `donnees/pilotage/partie.json` contient les événements et le score.
 
