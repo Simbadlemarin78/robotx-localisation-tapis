@@ -32,7 +32,12 @@ Ce qui tourne en parallèle :
   - cap d'arrivée : un simple clic choisit le cap le plus proche du cap
     actuel pour lequel au moins une caméra se localise à l'arrivée (carte de
     localisabilité, scripts/carte_localisabilite.py) ;
-  - page web : carte, robot, cible, images des caméras, bouton STOP.
+  - page web : carte, robot, cible, images des caméras, bouton STOP ;
+  - partie simulée (--jeu jaune|bleu, dossier jeu/) : pierres et robot
+    adverse virtuels sur la carte, le robot joue le voyage 1 de la vidéo
+    « Camelot, came et canon » sans jamais traverser une pierre ni
+    l'adversaire (que l'on déplace à la souris sur la page). Une garde
+    vérifie chaque consigne avant de l'envoyer à l'Arduino.
 Sans consigne (pas de cible, STOP, programme arrêté), l'Arduino freine seul
 au bout de 200 ms et coupe les moteurs au bout de 2 s.
 
@@ -139,6 +144,10 @@ class Pilote:
         self.verrou = threading.Lock()
         self.en_marche = True
         self.cible = None              # (x, y, cap ou None)
+        self.partie = None             # partie simulée (jeu/partie.py), avec --jeu
+        self.numero_cible = 0          # numéros des cibles : arrivée ou annulation, pour la partie
+        self.numero_arrive = 0
+        self.numero_annule = 0
         self.cible_info = {}           # cap choisi automatiquement ? caméra aveugle à l'arrivée ?
         self.estime = [0.0, 0.0]       # mm et degrés parcourus depuis la dernière pose caméra
         self.statut = "en attente d'une première pose"
@@ -430,13 +439,13 @@ class Pilote:
                     d_centre = math.hypot(P.TABLE_X_MM / 2 - pose[0], P.TABLE_Y_MM / 2 - pose[1])
                     if abs(e) > 5:
                         commande = (0.0, 0.0, math.copysign(RELOCALISATION_W, e))
-                        self.robot.envoyer(*commande)
+                        commande = self.envoyer_garde(pose, commande)
                         self.statut = "perdu : je tourne vers le centre de la table pour retrouver le tapis"
                     elif parcouru < RECENTRAGE_MAX_MM and d_centre > 300.0:
                         # Avancer lentement vers le centre (base holonome : dans n'importe quelle direction).
                         a = math.radians(vers_centre - pose[2])
                         commande = (RECENTRAGE_VITESSE * math.cos(a), RECENTRAGE_VITESSE * math.sin(a), 0.0)
-                        self.robot.envoyer(*commande)
+                        commande = self.envoyer_garde(pose, commande)
                         self.statut = f"perdu : je me rapproche du centre de la table ({parcouru:.0f} mm)"
                     else:
                         self.robot.arreter()
@@ -454,20 +463,57 @@ class Pilote:
                         self.controleur.reinitialiser()
                         with self.verrou:
                             self.cible = None
+                            self.numero_arrive = self.numero_cible
                         self.statut = "arrivé" + ("" if fraiche else " (position tenue à l'estime)")
                         self.noter_arrivee(cible, pose, fraiche)
                     else:
-                        self.robot.envoyer(*commande)
                         self.statut = "en route" if fraiche else f"en route à l'estime ({estime[0]:.0f} mm)"
+                        commande = self.envoyer_garde(pose, commande)
             elif pose is not None and self.statut.startswith("en attente"):
                 self.statut = "prêt : clique sur la carte"
             self.journaliser(t, pose, cible, commande)
             if scenario is not None and not scenario and self.cible is None and pose is not None:
                 return
+            if self.partie is not None and self.args.demarrer_partie:
+                if self.partie.etat == "pret" and pose is not None and self.partie.t0 is None:
+                    self.partie.demarrer(duree_match=self.args.duree_match)
+                elif self.partie.etat == "finie":
+                    print(f"Partie finie : {self.partie.statut}", flush=True)
+                    return
             if self.args.duree_max and time.monotonic() - self.t_debut > self.args.duree_max:
                 print("Durée maximale atteinte.", flush=True)
                 return
             time.sleep(max(0.0, periode - (time.monotonic() - t)))
+
+    def envoyer_garde(self, pose, commande):
+        """Envoie la consigne à l'Arduino, sauf si la partie simulée la refuse
+        (le robot toucherait une pierre virtuelle ou l'adversaire) : alors
+        freinage, et le régulateur repartira de zéro."""
+        if self.partie is not None:
+            ok, raison = self.partie.mouvement_autorise(pose, commande)
+            if not ok:
+                self.robot.arreter()
+                self.controleur.reinitialiser()
+                self.statut = f"évitement : {raison}"
+                return (0.0, 0.0, 0.0)
+        self.robot.envoyer(*commande)
+        return commande
+
+    # ------------------------------------- interface pour jeu/partie.py
+    def pose_actuelle(self):
+        return self.estimateur.pose
+
+    def aller(self, x, y, cap, tol_mm=None, tol_deg=None):
+        return self.definir_cible(x, y, cap, tolerances=(tol_mm, tol_deg), depuis_partie=True)
+
+    def etat_cible(self, numero):
+        with self.verrou:
+            if self.numero_annule >= numero:
+                return "annule"
+            return "arrive" if self.numero_arrive >= numero else "en_route"
+
+    def arreter_match(self):
+        self._arreter("partie : arrêt")
 
     def noter_arrivee(self, cible, pose, fraiche):
         a = {"cible": cible, "pose_estimee": pose, "camera_a_jour": fraiche, "info": dict(self.cible_info)}
@@ -487,9 +533,14 @@ class Pilote:
         self.journal.append(ligne + [self.statut])
 
     # ---------------------------------------------- ordres de la page
-    def definir_cible(self, x, y, cap=None):
+    def definir_cible(self, x, y, cap=None, tolerances=None, depuis_partie=False):
         """Cap None (simple clic) : cap le plus proche du cap actuel pour
-        lequel la caméra se localise à l'arrivée."""
+        lequel la caméra se localise à l'arrivée. Avec la partie simulée, un
+        clic de la page passe par elle (chemin qui évite les pierres).
+        Renvoie le numéro de la cible."""
+        if self.partie is not None and not depuis_partie:
+            self.partie.aller_vers(x, y, cap)
+            return None
         m = MARGE_BORD_MM
         x = min(max(float(x), m), P.TABLE_X_MM - m)
         y = min(max(float(y), m), P.TABLE_Y_MM - m)
@@ -503,17 +554,30 @@ class Pilote:
                     cap = pose[2]
         if cap is not None and self.localisabilite is not None:
             info["aveugle"] = not self.localisabilite.ok(x, y, cap)
+        tol_mm, tol_deg = tolerances or (None, None)
+        self.controleur.tol_mm = self.args.tolerance if tol_mm is None else float(tol_mm)
+        self.controleur.tol_deg = 2.0 if tol_deg is None else float(tol_deg)
         with self.verrou:
             self.cible = (x, y, None if cap is None else float(cap))
             self.cible_info = info
+            self.numero_cible += 1
+            numero = self.numero_cible
         self.controleur.reinitialiser()
+        return numero
 
     def stop(self):
+        """Bouton STOP de la page (met aussi la partie en pause)."""
+        if self.partie is not None:
+            self.partie.arret_demande()
+        self._arreter("STOP")
+
+    def _arreter(self, statut):
         with self.verrou:
             self.cible = None
+            self.numero_annule = self.numero_cible
         self.robot.arreter()
         self.controleur.reinitialiser()
-        self.statut = "STOP"
+        self.statut = statut
 
     def etat(self):
         t = time.monotonic()
@@ -548,6 +612,8 @@ class Pilote:
             v = self.robot.pose_vraie
             e["vraie"] = {"x": v[0], "y": v[1], "cap": v[2]}
             e["ecart_vraie_mm"] = None if pose is None else math.hypot(v[0] - pose[0], v[1] - pose[1])
+        if self.partie is not None:
+            e["jeu"] = self.partie.instantane(t)
         return e
 
 
@@ -599,6 +665,9 @@ def serveur(pilote, port):
                 self.repondre(pilote.png_localisabilite, "image/png")
             elif self.path == "/etat.json":
                 self.repondre(json.dumps(pilote.etat()).encode(), "application/json")
+            elif self.path == "/jeu/plan.json":
+                from jeu.monde import plan_table
+                self.repondre(json.dumps(plan_table()).encode(), "application/json")
             elif self.path.startswith("/camera/") and self.path.endswith(".mjpg"):
                 try:
                     voie = pilote.voies[int(self.path[len("/camera/"):-len(".mjpg")])]
@@ -638,6 +707,23 @@ def serveur(pilote, port):
                 pilote.statut = "moteurs coupés"
             elif self.path == "/vitesse" and "vmax" in d:
                 pilote.controleur.v_max = float(min(max(d["vmax"], 50), 600))
+            elif self.path == "/jeu" and pilote.partie is not None and "action" in d:
+                p = pilote.partie
+                if d["action"] == "demarrer":
+                    p.demarrer(d.get("couleur"), d.get("duree_match"))
+                elif d["action"] == "pause":
+                    pilote._arreter("partie en pause")
+                    p.pause()
+                elif d["action"] == "reprendre":
+                    p.reprendre()
+                elif d["action"] == "reinitialiser":
+                    pilote._arreter("partie réinitialisée")
+                    p.reinitialiser(d.get("couleur"))
+            elif self.path == "/adversaire" and pilote.partie is not None:
+                if d.get("present", True) and "x" in d and "y" in d:
+                    pilote.partie.placer_adversaire(d["x"], d["y"], d.get("cap", 0.0), True)
+                elif not d.get("present", True):
+                    pilote.partie.placer_adversaire(0, 0, 0, present=False)
             else:
                 self.send_error(400)
                 return
@@ -687,6 +773,13 @@ def main():
                     help="simulation : caméras aveugles entre ces deux instants (s depuis le lancement)")
     ap.add_argument("--sim-bruit-arret", type=float, default=0.5,
                     help="simulation : tremblement des poses caméra à l'arrêt (mm)")
+    ap.add_argument("--jeu", choices=("jaune", "bleu"),
+                    help="partie simulée : pierres et robot adverse virtuels (dossier jeu/), notre couleur")
+    ap.add_argument("--duree-match", type=float, default=0.0,
+                    help="partie simulée : durée du match en s (100 = règlement ; 0 = sans limite)")
+    ap.add_argument("--config-jeu", default=None, help="partie simulée : fichier de config (défaut config/jeu.json)")
+    ap.add_argument("--demarrer-partie", action="store_true",
+                    help="partie simulée : démarrer dès que le robot est localisé, quitter à la fin (essais)")
     args = ap.parse_args()
     if args.taille is None:
         args.taille = "640x360" if args.simulation else "1152x648"
@@ -698,6 +791,15 @@ def main():
     signal.signal(signal.SIGTERM, sur_sigterm)
     pilote = Pilote(args)
     pilote.t_debut = time.monotonic()
+    if args.jeu:
+        from jeu.monde import CHEMIN_CONFIG, charger_config
+        from jeu.partie import Partie
+        cfg = charger_config(args.config_jeu or CHEMIN_CONFIG)
+        pilote.partie = Partie(pilote, args.jeu, cfg, duree_match=args.duree_match)
+        threading.Thread(target=pilote.partie.boucle, daemon=True).start()
+        r = cfg["robot"]
+        print(f"Partie simulée ({args.jeu}) : robot {r['long_mm']:.0f} x {r['larg_mm']:.0f} mm, "
+              f"30 pierres virtuelles ; bouton « Démarrer » sur la page.", flush=True)
     serveur(pilote, args.port_web)
     threading.Thread(target=pilote.boucle_localisation, daemon=True).start()
     print(f"Page de pilotage : http://<adresse>:{args.port_web}   (Ctrl+C pour arrêter)", flush=True)
@@ -734,6 +836,10 @@ def main():
                    "glissement_avance", "glissement_crabe", "glissement_rotation"]
         with open(os.path.join(args.sortie, "journal_cameras.csv"), "w", newline="") as f:
             csv.writer(f).writerows([entete] + pilote.journal_cameras)
+        if pilote.partie is not None:
+            pilote.partie.en_marche = False
+            with open(os.path.join(args.sortie, "partie.json"), "w", encoding="utf-8") as f:
+                json.dump(pilote.partie.bilan(), f, indent=1, ensure_ascii=False)
         resume = resumer(pilote)
         with open(os.path.join(args.sortie, "resume.json"), "w") as f:
             json.dump(resume, f, indent=1, ensure_ascii=False)
