@@ -19,6 +19,12 @@ Méthode : A* (recherche du plus court chemin) dans l'espace (x, y, cap) :
 - les cartes sont un peu pessimistes (marge + 0,75 case) : un chemin trouvé
   sur la grille est toujours sans collision ; les raccords exacts (départ,
   arrivée) sont vérifiés pierre par pierre ;
+- avant de chercher, on regarde si l'arrivée est dans la même « pièce » que
+  le départ (zones d'espace libre reliées entre elles, _zones) : sinon la
+  réponse « aucun chemin » est immédiate. Sans ce test, un robot coincé
+  faisait explorer toute la table pour rien (02/12/2026 : 12 s par essai) ;
+- la recherche est guidée par la vraie distance à parcourir autour des
+  obstacles (_distances), pas par la distance à vol d'oiseau ;
 - ensuite le chemin est raccourci : on garde les seuls coins.
 """
 
@@ -53,7 +59,6 @@ class Chemin(list):
 
 class Planificateur:
     def __init__(self, monde, resolution=20.0, pas_cap_deg=7.5, poids_rotation=200.0, surcout=1.5):
-        self.monde = monde
         self.res = float(resolution)
         self.nk = int(round(360.0 / pas_cap_deg))
         self.pas = 360.0 / self.nk
@@ -62,14 +67,27 @@ class Planificateur:
         self.poids_rot = poids_rotation       # mm de trajet équivalents à 1 rad de rotation
         self.surcout = surcout                # A* pondéré : un peu moins court, beaucoup plus rapide
         self._cache = {}
+        self.monde = monde
+        self._zones_de = None                 # (cartes libres, zones) du dernier calcul
         self.dernier_calcul = {}
+        self._relire_monde()
+
+    def _relire_monde(self):
+        """Les pierres ou l'adversaire ont pu bouger depuis le dernier calcul."""
+        self._obstacles_vus = {}
+        self._parts_vues = self.monde.empreinte_robot()
 
     # --------------------------------------------------- vérification exacte
     def libre(self, pose, marge, exclure=(), marge_adversaire=None):
         return not self.monde.collisions(pose, marge, exclure, marge_adversaire)
 
-    def troncon_libre(self, p0, p1, marge, exclure=(), marge_adversaire=None, tolerant=None,
-                      pas_mm=10.0, pas_deg=2.0):
+    def troncon_libre(self, p0, p1, marge, exclure=(), marge_adversaire=None, tolerant=None):
+        """_troncon, avec le monde tel qu'il est maintenant."""
+        self._relire_monde()
+        return self._troncon(p0, p1, marge, exclure, marge_adversaire, tolerant)
+
+    def _troncon(self, p0, p1, marge, exclure=(), marge_adversaire=None, tolerant=None,
+                 pas_mm=10.0, pas_deg=2.0):
         """Vrai si le robot peut aller de p0 à p1 (translation et rotation
         interpolées ensemble) sans rien toucher, avec cette marge.
         tolerant = (marge, marge_adversaire, distance_mm) : marges plus
@@ -77,13 +95,53 @@ class Planificateur:
         de poser une pile qu'il frôle encore, ou sa position a sauté)."""
         d = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
         n = max(1, int(math.ceil(d / pas_mm)), int(math.ceil(abs(ecart_cap(p1[2], p0[2])) / pas_deg)))
-        for i in range(n + 1):
-            k = i / n
-            if tolerant is not None and k * d <= tolerant[2]:
-                m, ma = tolerant[0], tolerant[1]
-            else:
-                m, ma = marge, marge_adversaire
-            if not self.libre(interpoler(p0, p1, k), m, exclure, ma):
+        k = np.arange(n + 1) / n
+        poses = np.stack([p0[0] + k * (p1[0] - p0[0]), p0[1] + k * (p1[1] - p0[1]),
+                          p0[2] + k * ecart_cap(p1[2], p0[2])], axis=1)
+        if tolerant is None:
+            return self._poses_libres(poses, marge, exclure, marge_adversaire)
+        pres = k * d <= tolerant[2]
+        return (self._poses_libres(poses[pres], tolerant[0], exclure, tolerant[1])
+                and self._poses_libres(poses[~pres], marge, exclure, marge_adversaire))
+
+    def _poses_libres(self, poses, marge, exclure, marge_adversaire):
+        """Comme `libre` (Monde.collisions), mais pour toutes les poses d'un
+        tronçon d'un seul coup (numpy) : beaucoup plus rapide."""
+        if len(poses) == 0:
+            return True
+        cle = (marge, tuple(exclure), marge_adversaire)
+        obs = self._obstacles_vus.get(cle)
+        if obs is None:
+            rects = [r.gonfle(marge) for r, _ in self.monde.obstacles(exclure)]
+            if self.monde.adversaire is not None and marge_adversaire is not None:
+                rects.append(self.monde.adversaire.gonfle(marge_adversaire))
+            obs = np.array([(r.cx, r.cy, r.long / 2, r.larg / 2, math.radians(r.cap)) for r in rects]).reshape(-1, 5)
+            self._obstacles_vus[cle] = obs
+        th = np.radians(poses[:, 2])
+        c, s = np.cos(th), np.sin(th)
+        for r in self._parts_vues:
+            x = poses[:, 0] + c * r.cx - s * r.cy
+            y = poses[:, 1] + s * r.cx + c * r.cy
+            t = th + math.radians(r.cap)
+            ct, st = np.cos(t), np.sin(t)
+            la, lb = r.long / 2, r.larg / 2
+            ex, ey = np.abs(ct) * la + np.abs(st) * lb, np.abs(st) * la + np.abs(ct) * lb
+            if ((x - ex < -1e-6).any() or (x + ex > T.TABLE_X + 1e-6).any()
+                    or (y - ey < -1e-6).any() or (y + ey > T.TABLE_Y + 1e-6).any()):
+                return False
+            if len(obs) == 0:
+                continue
+            dx, dy = obs[None, :, 0] - x[:, None], obs[None, :, 1] - y[:, None]
+            oa, ob = obs[None, :, 2], obs[None, :, 3]
+            co, so = np.cos(obs[:, 4])[None, :], np.sin(obs[:, 4])[None, :]
+            ct, st = ct[:, None], st[:, None]
+            cr, sr = np.abs(ct * co + st * so), np.abs(ct * so - st * co)     # angle entre les deux rectangles
+            # Les ombres se recouvrent-elles sur les 4 axes ? (comme geometrie.chevauchent)
+            touche = ((la + oa * cr + ob * sr - np.abs(dx * ct + dy * st) > 0.5)
+                      & (lb + oa * sr + ob * cr - np.abs(dy * ct - dx * st) > 0.5)
+                      & (oa + la * cr + lb * sr - np.abs(dx * co + dy * so) > 0.5)
+                      & (ob + la * sr + lb * cr - np.abs(dy * co - dx * so) > 0.5))
+            if touche.any():
                 return False
         return True
 
@@ -158,6 +216,7 @@ class Planificateur:
         l'adversaire (None = l'ignorer) ; marge_depart : écart toléré sur les
         `distance_tolerante` premiers mm (le robot vient peut-être de poser une
         pile qu'il frôle encore, ou sa position caméra a sauté)."""
+        self._relire_monde()
         m = self.monde.marges
         marge = m["planification"] if marge is None else marge
         info = self.dernier_calcul = {"noeuds": 0, "methode": None}
@@ -190,32 +249,45 @@ class Planificateur:
         def idx(j, i, k):
             return (k * ny + i) * nx + j
 
-        cases_but, etats_buts = {}, []
-        for n, but in enumerate(buts):
-            jb, ib, kb = self._etat(but)
-            etats_buts.append((jb, ib, kb))
-            for j, i, k in self._voisinage(jb, ib, kb):
-                s = idx(j, i, k)
-                if plat[s] and s not in cases_but:
-                    p = self._pose(j, i, k)
-                    if self._raccord(p, but, marge, exclure, marge_adversaire):
-                        cases_but[s] = n
-        if not cases_but:
-            info["methode"] = "arrivée bloquée"
+        jd, id_, kd = self._etat(depart)
+        etats_buts = [self._etat(b) for b in buts]
+        zones = self._zones(libre).ravel()
+        # Zones (espaces libres reliés) touchées près du départ, et près des buts.
+        zones_depart = {zones[idx(*e)] for e in self._voisinage(jd, id_, kd, 6)} - {0}
+        if not zones_depart:
+            info["methode"] = "départ bloqué"
             return None
+        cases_but, but_libre = {}, False
+        for n, but in enumerate(buts):
+            for e in self._voisinage(*etats_buts[n]):
+                s = idx(*e)
+                if not plat[s] or s in cases_but:
+                    continue
+                but_libre = True
+                if zones[s] in zones_depart and self._raccord(self._pose(*e), but, marge, exclure, marge_adversaire):
+                    cases_but[s] = n
+        if not cases_but:
+            info["methode"] = "aucun chemin" if but_libre else "arrivée bloquée"
+            return None
+        zones_but = {zones[s] for s in cases_but}
+
+        h_dist = self._distances(libre, cases_but)
+        h_rot = [min(min(abs(k - kb), nk - abs(k - kb)) for _, _, kb in etats_buts)
+                 * self.poids_rot * math.radians(self.pas) for k in range(nk)]
+        # Les cases d'arrivée peuvent être à un cran (7,5°) du cap demandé.
+        h_rot = [max(0.0, r - self.poids_rot * math.radians(self.pas)) for r in h_rot]
 
         def h(j, i, k):
-            return min(self._h(j, i, k, jb, ib, kb) for jb, ib, kb in etats_buts)
+            return h_dist[i * nx + j] + h_rot[k]
 
-        jd, id_, kd = self._etat(depart)
         tas, g, parent = [], {}, {}
         # Raccord du départ à la grille : d'abord tout près ; si le robot est
         # dans la zone que la grille (prudente) croit occupée, jusqu'à 120 mm,
         # avec les marges réduites sur tout le raccord (il s'éloigne de ce qu'il frôle).
         for rayon, tol in ((2, tolerant), (6, (tolerant[0], tolerant[1], 1e9))):
             for j, i, k in self._voisinage(jd, id_, kd, rayon):
-                if not plat[idx(j, i, k)]:
-                    continue
+                if zones[idx(j, i, k)] not in zones_but:
+                    continue                     # case occupée, ou sans chemin vers un but
                 p = self._pose(j, i, k)
                 if self._raccord(depart, p, marge, exclure, marge_adversaire, tol):
                     s = idx(j, i, k)
@@ -301,7 +373,7 @@ class Planificateur:
                 for milieu in ((a[0], a[1], b[2]), (b[0], b[1], a[2])):
                     morceau = [a, milieu, b]
                     tol = tolerant if i == 0 else None
-                    if all(self.troncon_libre(p, q, marge, exclure, marge_adversaire, tol if k == 0 or (k == 1 and tol and milieu[:2] == a[:2]) else None)
+                    if all(self._troncon(p, q, marge, exclure, marge_adversaire, tol if k == 0 or (k == 1 and tol and milieu[:2] == a[:2]) else None)
                            for k, (p, q) in enumerate(zip(morceau, morceau[1:]))):
                         sortie += [m for m in morceau[1:] if m != sortie[-1]]
                         suivant = j
@@ -350,14 +422,71 @@ class Planificateur:
         debut_rotation = len(chemin) > 1 and chemin[1][:2] == chemin[0][:2]
         for n, (a, b) in enumerate(zip(chemin, chemin[1:])):
             tol = tolerant if n == 0 or (n == 1 and debut_rotation) else None
-            if not self.troncon_libre(a, b, marge, exclure, marge_adversaire, tol):
+            if not self._troncon(a, b, marge, exclure, marge_adversaire, tol):
                 return False
         return True
 
-    def _h(self, j, i, k, jb, ib, kb):
-        dk = abs(k - kb) % self.nk
-        dk = min(dk, self.nk - dk)
-        return math.hypot((j - jb) * self.res, (i - ib) * self.res) + dk * self.poids_rot * math.radians(self.pas)
+    def _zones(self, libre):
+        """Numéro de zone de chaque case (0 = occupée). Deux cases libres ont
+        le même numéro si, et seulement si, A* peut aller de l'une à l'autre :
+        voisines au même cap, ou même endroit à un cap voisin."""
+        if self._zones_de is not None and self._zones_de[0] is libre:
+            return self._zones_de[1]
+        etiquettes = np.zeros(libre.shape, np.int32)
+        total = 0
+        for k in range(self.nk):
+            n, e = cv2.connectedComponents(libre[k].astype(np.uint8), connectivity=4)
+            etiquettes[k] = np.where(e > 0, e + total, 0)
+            total += n - 1
+        pere = list(range(total + 1))
+
+        def racine(x):
+            while pere[x] != x:
+                pere[x] = pere[pere[x]]
+                x = pere[x]
+            return x
+
+        for k in range(self.nk):
+            ici, suivant = etiquettes[k], etiquettes[(k + 1) % self.nk]
+            communs = (ici > 0) & (suivant > 0)
+            for x in np.unique(ici[communs].astype(np.int64) * (total + 1) + suivant[communs]):
+                r1, r2 = racine(int(x) // (total + 1)), racine(int(x) % (total + 1))
+                if r1 != r2:
+                    pere[r2] = r1
+        zones = np.array([racine(x) for x in range(total + 1)], np.int32)[etiquettes]
+        self._zones_de = (libre, zones)
+        return zones
+
+    def _distances(self, libre, cases_but):
+        """Distance (mm) de chaque case (x, y) à l'arrivée la plus proche, en
+        contournant ce qui est occupé à tous les caps : jamais plus longue que
+        le vrai chemin, donc un bon guide pour A*."""
+        nx, ny = self.nx, self.ny
+        passage = libre.any(axis=0).ravel().tobytes()
+        infini = 1e18
+        dist = [infini] * (nx * ny)
+        tas = []
+        for s in cases_but:
+            c = s % (nx * ny)
+            if dist[c] > 0.0:
+                dist[c] = 0.0
+                tas.append((0.0, c))
+        heapq.heapify(tas)
+        diag = self.res * math.sqrt(2)
+        voisins = [(dj, di, diag if dj and di else self.res)
+                   for dj in (-1, 0, 1) for di in (-1, 0, 1) if dj or di]
+        while tas:
+            d, c = heapq.heappop(tas)
+            if d > dist[c]:
+                continue
+            i, j = divmod(c, nx)
+            for dj, di, cout in voisins:
+                if 0 <= j + dj < nx and 0 <= i + di < ny:
+                    c2 = c + di * nx + dj
+                    if passage[c2] and d + cout < dist[c2]:
+                        dist[c2] = d + cout
+                        heapq.heappush(tas, (d + cout, c2))
+        return dist
 
     def _cout_rot(self, a, b):
         return abs(math.radians(ecart_cap(b, a))) * self.poids_rot
@@ -366,8 +495,8 @@ class Planificateur:
         """Petit raccord entre une pose exacte et une case de la grille :
         rotation puis translation, chacune vérifiée exactement."""
         milieu = (p0[0], p0[1], p1[2])
-        return (self.troncon_libre(p0, milieu, marge, exclure, marge_adversaire, tolerant)
-                and self.troncon_libre(milieu, p1, marge, exclure, marge_adversaire, tolerant))
+        return (self._troncon(p0, milieu, marge, exclure, marge_adversaire, tolerant)
+                and self._troncon(milieu, p1, marge, exclure, marge_adversaire, tolerant))
 
     def _directs(self, a, b):
         if abs(ecart_cap(b[2], a[2])) < 0.5:
