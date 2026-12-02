@@ -12,8 +12,8 @@
   },
   "marges_mm": {
     "planification": 30,
-    "adversaire": 150,
-    "arret_adversaire": 60,
+    "adversaire": 70,
+    "arret_adversaire": 50,
     "approche": 200
   }
 }

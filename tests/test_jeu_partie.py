@@ -50,3 +50,22 @@ def test_garde_refuse_de_foncer_dans_une_pierre():
     partie.placer_adversaire(1000, 900, 0)
     ok, raison = partie.mouvement_autorise((1000, 500, 0), (0.0, 300.0, 0.0))  # droit sur l'adversaire
     assert not ok and "adversaire" in raison
+
+
+def test_arret_net_a_100_s():
+    """À 100 s, plus aucune consigne ne passe, même si un calcul de chemin empêche
+    la partie de s'en rendre compte ; le robot s'arrête là où il est."""
+    partie, cond, _ = jouer("jaune", vitesse=60.0, realiste=True, duree_match=100.0, bavard=False)
+    assert partie.etat == "finie" and partie.duree_simulee_s <= 100.1
+    p = Partie(ConducteurIdeal((1000, 1000, 0)), "jaune")
+    p.demarrer(t=0.0)
+    assert p.mouvement_autorise((1000, 1000, 0), (300.0, 0.0, 0.0), t=99.9)[0]
+    ok, raison = p.mouvement_autorise((1000, 1000, 0), (300.0, 0.0, 0.0), t=100.0)
+    assert not ok and raison == "fin du match"
+
+
+@pytest.mark.parametrize("couleur", ["jaune", "bleu"])
+def test_match_realiste_a_600_mm_s(couleur):
+    """Accélérations, freinages et garde du vrai robot : 60 points dans les 100 s."""
+    partie, cond, collisions = jouer(couleur, realiste=True, duree_match=100.0, bavard=False)
+    assert collisions == [] and partie.score_final["total"] == 60 and cond.evitements == 0

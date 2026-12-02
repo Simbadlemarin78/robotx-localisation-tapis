@@ -56,8 +56,8 @@ CONFIG_DEFAUT = {
     "adversaire": {"long_mm": 300.0, "larg_mm": 300.0},
     "marges_mm": {
         "planification": 30.0,        # écart gardé avec les pierres sur les chemins
-        "adversaire": 150.0,          # écart gardé avec l'adversaire sur les chemins
-        "arret_adversaire": 60.0,     # plus près que ça de l'adversaire : arrêt immédiat
+        "adversaire": 70.0,           # écart gardé avec l'adversaire sur les chemins
+        "arret_adversaire": 50.0,     # 5 cm (Jean, 02/12/2026) : plus près que ça de l'adversaire : arrêt immédiat
         "approche": 200.0,            # distance du dernier trajet droit avant de prendre ou poser
     },
 }

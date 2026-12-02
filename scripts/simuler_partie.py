@@ -20,19 +20,21 @@ import numpy as np
 
 from jeu import table2027 as T
 from jeu.geometrie import chevauchent
-from jeu.partie import ConducteurIdeal, Partie
+from jeu.partie import ConducteurIdeal, ConducteurRealiste, Partie
 
 DONNEES = os.path.join(os.path.dirname(__file__), "..", "donnees")
 
 
-def jouer(couleur="jaune", adversaire=None, dt=0.05, duree_max=1200.0, vitesse=400.0, duree_match=0.0,
-          bouger_adversaire=None, bavard=True):
+def jouer(couleur="jaune", adversaire=None, dt=0.05, duree_max=1200.0, vitesse=600.0, duree_match=0.0,
+          bouger_adversaire=None, bavard=True, realiste=False):
     """Joue une partie avec le pilote parfait. Renvoie (partie, conducteur, collisions)."""
     depart = T.depart(couleur)
-    cond = ConducteurIdeal(depart, vitesse=vitesse)
+    cond = ConducteurRealiste(depart, vitesse, t=1000.0) if realiste else ConducteurIdeal(depart, vitesse=vitesse)
     partie = Partie(cond, couleur, duree_match=duree_match, journal=(print if bavard else (lambda s: None)))
     if adversaire is not None:
         partie.placer_adversaire(*adversaire)
+    if realiste:
+        cond.garde, dt = partie.mouvement_autorise, 0.02        # 50 consignes par seconde, comme piloter
     t = 1000.0
     partie.demarrer(t=t)
     collisions = []
@@ -44,12 +46,12 @@ def jouer(couleur="jaune", adversaire=None, dt=0.05, duree_max=1200.0, vitesse=4
         if bouger_adversaire is not None:
             bouger_adversaire(partie, t - 1000.0)
         # Le pilote parfait n'a pas de garde : on vérifie qu'elle n'aurait rien eu à faire.
-        if cond.cible is not None:
-            ok, raison = partie.mouvement_autorise(cond.pose, _vitesse_vers(cond, dt))
+        if not realiste and cond.cible is not None:
+            ok, raison = partie.mouvement_autorise(cond.pose, _vitesse_vers(cond, dt), t)
             if not ok:
                 cond.arreter_match()
                 partie.note(f"garde : {raison}", t)
-        cond.avancer(dt)
+        cond.avancer(dt, t + dt) if realiste else cond.avancer(dt)
         with partie.verrou:
             partie.monde.poses_portees(cond.pose)
             c = partie.monde.collisions(cond.pose, 0.0, partie.exclusions, None, bords=True)
@@ -116,11 +118,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--couleur", choices=T.COULEURS, default="jaune")
     ap.add_argument("--adversaire", type=float, nargs=3, metavar=("X", "Y", "CAP"))
-    ap.add_argument("--vitesse", type=float, default=400.0)
-    ap.add_argument("--duree-match", type=float, default=0.0, help="0 = sans limite ; 100 = règlement")
+    ap.add_argument("--vitesse", type=float, default=600.0)
+    ap.add_argument("--duree-match", type=float, default=100.0, help="100 = règlement ; 0 = sans limite")
+    ap.add_argument("--ideal", action="store_true", help="pilote parfait (sans accélérations ni freinages)")
     args = ap.parse_args()
     partie, cond, collisions = jouer(args.couleur, args.adversaire, vitesse=args.vitesse,
-                                     duree_match=args.duree_match)
+                                     duree_match=args.duree_match, realiste=not args.ideal)
     print()
     print(f"État : {partie.etat} — {partie.statut}")
     s = partie.score_final or partie.monde.score(cond.pose)
