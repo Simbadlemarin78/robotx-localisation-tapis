@@ -22,17 +22,49 @@
   #statut { font-size:16px; font-weight:600; }
   .aide { font-size:13px; color:var(--gris); line-height:1.5; }
   input[type=range] { width:100%; }
+  #jeu-bloc { display:none; }
+  .boutons { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0 4px; }
+  .boutons button, .boutons select { flex:1 1 auto; padding:8px 10px; background:#2c3035; color:var(--texte); border:1px solid #3a3f45; border-radius:8px; cursor:pointer; font-size:14px; }
+  .boutons button.principal { background:#2f6f3e; border-color:#3d8a4f; font-weight:600; }
+  #jeu-score { font-size:22px; font-weight:700; }
+  #jeu-evenements { font-size:12px; color:var(--gris); line-height:1.45; max-height:170px; overflow:auto; margin-top:6px; }
+  #jeu-evenements div span { color:#6b7178; margin-right:6px; font-variant-numeric:tabular-nums; }
+  .titre-bloc { font-size:13px; text-transform:uppercase; letter-spacing:0.06em; color:var(--gris); margin-bottom:4px; }
 </style>
 </head>
 <body>
 <main>
   <div id="zone-carte">
     <canvas id="carte" width="1500" height="1000"></canvas>
+    <p class="aide" id="aide-jeu" style="display:none">Partie simulée : les pierres et le robot adverse (violet) n'existent que sur cette carte. Le robot ne les traverse jamais : une pierre qu'il porte fait partie de lui (contour rouge). Un clic sur la carte (hors match) l'envoie en contournant les pierres ; pendant le match, la carte sert seulement à déplacer l'adversaire.</p>
     <p class="aide">Clic sur la carte : le robot y va en ligne droite (en avant, en crabe ou en diagonale, la base mecanum n'a pas besoin de se tourner d'abord) et choisit lui-même son cap d'arrivée (le plus proche de son cap actuel pour lequel au moins une caméra voit assez de tapis ; flèche verte pointillée). Clic glissé : il y va et s'oriente dans la direction du glissement. Le cercle blanc pointillé (simulation seulement) est la vraie position.</p>
     <label class="aide"><input type="checkbox" id="fond-loc"> Montrer où les caméras se localisent (flèche = avant du robot ; verte : au moins une caméra se localise)</label>
   </div>
   <div id="cote">
     <button id="stop">STOP</button>
+    <div class="bloc" id="jeu-bloc">
+      <div class="titre-bloc">Partie simulée</div>
+      <div class="ligne"><span>Score</span><span id="jeu-score">0</span></div>
+      <div class="ligne"><span>Temps</span><span id="jeu-temps">–</span></div>
+      <div class="ligne"><span>Action</span><span id="jeu-action" style="text-align:right">–</span></div>
+      <div id="jeu-statut" class="aide" style="padding:4px 0"></div>
+      <div class="boutons">
+        <select id="jeu-couleur"><option value="jaune">Jaune</option><option value="bleu">Bleu</option></select>
+        <select id="jeu-duree"><option value="0">Sans limite de temps</option><option value="100">Match de 100 s</option></select>
+      </div>
+      <div class="boutons">
+        <button class="principal" id="jeu-demarrer">Démarrer</button>
+        <button id="jeu-pause">Pause</button>
+        <button id="jeu-reinit">Remettre les pierres</button>
+      </div>
+      <div class="titre-bloc" style="margin-top:10px">Robot adverse</div>
+      <label class="aide"><input type="checkbox" id="adv-present"> Sur la table (glisse-le sur la carte ; molette ou boutons pour le tourner)</label>
+      <div class="boutons">
+        <button id="adv-gauche">↺ 15°</button>
+        <button id="adv-droite">↻ 15°</button>
+      </div>
+      <div id="jeu-evenements"></div>
+    </div>
     <div class="bloc">
       <div id="statut">…</div>
       <div class="ligne"><span>Position estimée</span><span id="pose">–</span></div>
@@ -63,6 +95,9 @@ const fond = new Image(); fond.src = '/carte.png';
 const fondLoc = new Image(); fondLoc.src = '/localisabilite.png';
 const caseLoc = document.getElementById('fond-loc');
 let etat = null, depart = null, glisse = null;
+let plan = null;                                  // zones fixes de la table (partie simulée)
+let deplaceAdv = null;                            // glisser l'adversaire : décalage souris -> centre
+let advLocal = null, dernierEnvoiAdv = 0;
 
 const vers = (x, y) => [x * K, (H - y) * K];      // table (mm, y vers le haut) -> canvas
 function depuisEvenement(ev) {
@@ -75,9 +110,52 @@ function poster(url, donnees) {
   return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(donnees || {}) });
 }
 
-canvas.addEventListener('pointerdown', ev => { depart = depuisEvenement(ev); glisse = null; canvas.setPointerCapture(ev.pointerId); });
-canvas.addEventListener('pointermove', ev => { if (depart) glisse = depuisEvenement(ev); });
+function adversaire() { return advLocal || (etat && etat.jeu && etat.jeu.adversaire); }
+function dansAdversaire(p) {
+  const a = adversaire();
+  if (!a) return false;
+  const t = -a.cap * Math.PI / 180, dx = p[0] - a.x, dy = p[1] - a.y;
+  const u = dx * Math.cos(t) - dy * Math.sin(t), v = dx * Math.sin(t) + dy * Math.cos(t);
+  return Math.abs(u) <= a.long / 2 + 60 && Math.abs(v) <= a.larg / 2 + 60;
+}
+function envoyerAdv(force) {
+  const a = advLocal; if (!a) return;
+  const t = performance.now();
+  if (!force && t - dernierEnvoiAdv < 100) return;
+  dernierEnvoiAdv = t;
+  poster('/adversaire', { x: a.x, y: a.y, cap: a.cap, present: true });
+}
+canvas.addEventListener('pointerdown', ev => {
+  const p = depuisEvenement(ev);
+  canvas.setPointerCapture(ev.pointerId);
+  if (dansAdversaire(p)) {                         // on attrape le robot adverse
+    const a = adversaire();
+    advLocal = { ...a }; deplaceAdv = [a.x - p[0], a.y - p[1]];
+    return;
+  }
+  if (etat && etat.jeu && etat.jeu.etat === 'en_cours' && etat.jeu.mode === 'match') return;   // pas de clic pendant le match
+  depart = p; glisse = null;
+});
+canvas.addEventListener('pointermove', ev => {
+  const p = depuisEvenement(ev);
+  if (deplaceAdv) { advLocal.x = p[0] + deplaceAdv[0]; advLocal.y = p[1] + deplaceAdv[1]; envoyerAdv(false); return; }
+  canvas.style.cursor = dansAdversaire(p) ? 'grab' : 'crosshair';
+  if (depart) glisse = p;
+});
+canvas.addEventListener('wheel', ev => {
+  const p = depuisEvenement(ev);
+  if (!dansAdversaire(p)) return;
+  ev.preventDefault();
+  tournerAdv(ev.deltaY > 0 ? -15 : 15);
+}, { passive: false });
+function tournerAdv(d) {
+  const a = adversaire(); if (!a) return;
+  advLocal = { ...a, cap: (a.cap + d + 360) % 360 };
+  envoyerAdv(true);
+  setTimeout(() => { if (!deplaceAdv) advLocal = null; }, 400);
+}
 canvas.addEventListener('pointerup', ev => {
+  if (deplaceAdv) { envoyerAdv(true); deplaceAdv = null; setTimeout(() => { if (!deplaceAdv) advLocal = null; }, 400); return; }
   if (!depart) return;
   const fin = depuisEvenement(ev);
   const d = Math.hypot(fin[0] - depart[0], fin[1] - depart[1]);
@@ -86,6 +164,23 @@ canvas.addEventListener('pointerup', ev => {
   depart = glisse = null;
 });
 document.getElementById('stop').onclick = () => poster('/stop');
+const couleurJeu = document.getElementById('jeu-couleur'), dureeJeu = document.getElementById('jeu-duree');
+document.getElementById('jeu-demarrer').onclick = () =>
+  poster('/jeu', { action: 'demarrer', couleur: couleurJeu.value, duree_match: Number(dureeJeu.value) });
+document.getElementById('jeu-pause').onclick = () => {
+  const e = etat && etat.jeu;
+  poster('/jeu', { action: e && e.etat === 'pause' ? 'reprendre' : 'pause' });
+};
+document.getElementById('jeu-reinit').onclick = () => poster('/jeu', { action: 'reinitialiser', couleur: couleurJeu.value });
+couleurJeu.onchange = () => { if (!etat || !etat.jeu || etat.jeu.etat !== 'en_cours') poster('/jeu', { action: 'reinitialiser', couleur: couleurJeu.value }); };
+document.getElementById('adv-present').onchange = ev => {
+  if (ev.target.checked) {
+    const c = etat && etat.jeu && etat.jeu.couleur === 'bleu' ? 'jaune' : 'bleu';   // dans sa salle du trône
+    poster('/adversaire', { x: c === 'bleu' ? 2750 : 250, y: 1000, cap: c === 'bleu' ? 180 : 0, present: true });
+  } else poster('/adversaire', { present: false });
+};
+document.getElementById('adv-gauche').onclick = () => tournerAdv(15);
+document.getElementById('adv-droite').onclick = () => tournerAdv(-15);
 document.getElementById('couper').onclick = () => poster('/couper');
 const curseur = document.getElementById('vmax');
 curseur.oninput = () => { document.getElementById('vmax-val').textContent = curseur.value + ' mm/s'; };
@@ -103,10 +198,62 @@ function fleche(x, y, cap, long, couleur, epaisseur) {
   ctx.closePath(); ctx.fillStyle = couleur; ctx.fill();
 }
 
+function rectangle(cx, cy, long, larg, cap, remplissage, trait, epaisseur) {
+  const t = cap * Math.PI / 180, c = Math.cos(t), s = Math.sin(t), a = long / 2, b = larg / 2;
+  ctx.beginPath();
+  [[a, b], [-a, b], [-a, -b], [a, -b]].forEach(([u, v], i) => {
+    const [px, py] = vers(cx + c * u - s * v, cy + s * u + c * v);
+    i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  });
+  ctx.closePath();
+  if (remplissage) { ctx.fillStyle = remplissage; ctx.fill(); }
+  if (trait) { ctx.strokeStyle = trait; ctx.lineWidth = epaisseur || 1.5; ctx.stroke(); }
+}
+function dessinerJeu() {
+  const j = etat.jeu;
+  if (plan) {                                     // zones de construction et salles du trône
+    ['jaune', 'bleu'].forEach(c => {
+      const z = plan[c], nous = c === j.couleur, trait = nous ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.3)';
+      Object.values(z.murs).forEach(m => rectangle(m[0], m[1], m[2], m[3], m[4], null, trait, nous ? 2 : 1));
+      Object.values(z.tours).forEach(t => {
+        const [a, b] = vers(t[0], t[1]);
+        ctx.beginPath(); ctx.arc(a, b, t[2] * K, 0, 2 * Math.PI); ctx.strokeStyle = trait; ctx.lineWidth = nous ? 2 : 1; ctx.stroke();
+      });
+      if (nous) {
+        const [x0, y0, x1, y1] = z.salle_du_trone;
+        rectangle((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, 0, null, c === 'jaune' ? '#f5d90a' : '#3b82f6', 3);
+      }
+    });
+  }
+  // Pierres : au sol (carton), posées (vert), portées (orange). Les plus hautes d'une pile en dernier.
+  const pierres = (j.pierres || []).map((p, i) => ({ p, i })).sort((a, b) => a.p[5] - b.p[5]);
+  pierres.forEach(({ p }) => {
+    const [x, y, cap, debout, code] = p;
+    const couleur = code === 1 ? '#f59e0b' : (code === 2 ? '#5fbf6a' : '#d9b38c');
+    rectangle(x, y, debout ? 110 : 320, 110, cap, couleur, 'rgba(40,30,20,0.9)', 1.5);
+  });
+  if (j.chemin && j.chemin.length > 1) {          // chemin prévu
+    ctx.setLineDash([10, 8]); ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 2.5; ctx.beginPath();
+    j.chemin.forEach((p, i) => { const [a, b] = vers(p[0], p[1]); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); });
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  if (j.cible_action) {                           // où le robot va prendre / poser
+    const [x, y, cap] = j.cible_action;
+    ctx.setLineDash([4, 5]); rectangle(x, y, 230, 340, cap, null, 'rgba(255,255,255,0.7)', 1.5); ctx.setLineDash([]);
+  }
+  (j.hitbox || []).forEach(r => rectangle(r[0], r[1], r[2], r[3], r[4], 'rgba(229,72,77,0.18)', '#e5484d', 2.5));
+  const a = adversaire();
+  if (a) {
+    rectangle(a.x, a.y, a.long, a.larg, a.cap, 'rgba(147,51,234,0.55)', '#c084fc', 3);
+    fleche(a.x, a.y, a.cap, a.long / 2 + 60, '#c084fc', 3);
+  }
+}
+
 function dessiner() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const image = (caseLoc.checked && fondLoc.complete && fondLoc.naturalWidth) ? fondLoc : fond;
   if (image.complete) ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  if (etat && etat.jeu) dessinerJeu();
   if (etat) {
     if (etat.trajet && etat.trajet.length > 1) {
       ctx.strokeStyle = 'rgba(245,217,10,0.9)'; ctx.lineWidth = 3; ctx.beginPath();
@@ -131,7 +278,7 @@ function dessiner() {
     if (etat.pose) {
       const [a, b] = vers(etat.pose.x, etat.pose.y);
       ctx.fillStyle = etat.mesure_fraiche ? '#e5484d' : '#f59e0b';
-      ctx.beginPath(); ctx.arc(a, b, 120 * K, 0, 2 * Math.PI); ctx.globalAlpha = 0.35; ctx.fill(); ctx.globalAlpha = 1;
+      if (!etat.jeu) { ctx.beginPath(); ctx.arc(a, b, 120 * K, 0, 2 * Math.PI); ctx.globalAlpha = 0.35; ctx.fill(); ctx.globalAlpha = 1; }
       fleche(etat.pose.x, etat.pose.y, etat.pose.cap, 200, ctx.fillStyle, 4);
     }
   }
@@ -182,8 +329,28 @@ async function rafraichir() {
       document.getElementById('ligne-vraie').style.display = 'flex';
       document.getElementById('ecart').textContent = `${f(etat.ecart_vraie_mm, 1)} mm`;
     }
+    if (etat.jeu) majJeu(etat.jeu);
   } catch (e) { document.getElementById('statut').textContent = 'Pas de réponse du robot'; }
   setTimeout(rafraichir, 100);
+}
+function majJeu(j) {
+  document.getElementById('jeu-bloc').style.display = 'block';
+  document.getElementById('aide-jeu').style.display = 'block';
+  if (!plan) fetch('/jeu/plan.json').then(r => r.json()).then(d => { plan = d; });
+  const sc = j.score || {};
+  document.getElementById('jeu-score').textContent = `${sc.total || 0} pts`;
+  document.getElementById('jeu-score').title = Object.entries(sc.zones || {}).map(([z, d]) => `${z} : ${d.points} pts`).join(', ');
+  const temps = j.temps_s === null ? '–' : `${f(j.temps_s)} s` + (j.duree_match_s ? ` / ${f(j.duree_match_s)} s` : '');
+  document.getElementById('jeu-temps').textContent = temps;
+  document.getElementById('jeu-action').textContent = j.action ? `${j.numero_action}/${j.nombre_actions} · ${j.action}` : '–';
+  document.getElementById('jeu-statut').textContent = j.statut + (j.garde ? ` — évitement : ${j.garde}` : '');
+  document.getElementById('jeu-pause').textContent = j.etat === 'pause' ? 'Reprendre' : 'Pause';
+  document.getElementById('jeu-demarrer').textContent = j.etat === 'pret' ? 'Démarrer' : 'Recommencer';
+  if (document.activeElement !== couleurJeu) couleurJeu.value = j.couleur;
+  if (document.activeElement !== dureeJeu && j.etat === 'en_cours') dureeJeu.value = String(j.duree_match_s || 0);
+  document.getElementById('adv-present').checked = !!j.adversaire;
+  document.getElementById('jeu-evenements').innerHTML =
+    (j.evenements || []).slice().reverse().map(([t, x]) => `<div><span>${t.toFixed(1)} s</span>${x}</div>`).join('');
 }
 rafraichir();
 </script>
