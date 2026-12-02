@@ -1,0 +1,19 @@
+{
+  "_commentaire": "Partie simulée (jeu/). Dimensions en mm, repère du robot : X vers l'avant, Y vers la gauche. Une clé absente reprend la valeur par défaut de jeu/monde.py.",
+  "robot": {
+    "_source": "Robot v2 « en H » : corps du robot (pierres exclues) de x -170 à 170 mm et y -115 à 115 mm dans Plateforme/Robot V2 2027 Technique.f3d (lu le 02/12/2026), soit 340 x 230 mm, 230 dans le sens de la marche ; avec les piles : 560 x 660.",
+    "long_mm": 230,
+    "larg_mm": 340
+  },
+  "adversaire": {
+    "_source": "Robot adverse virtuel : règlement, périmètre au plus 1200 mm au départ.",
+    "long_mm": 300,
+    "larg_mm": 300
+  },
+  "marges_mm": {
+    "planification": 30,
+    "adversaire": 150,
+    "arret_adversaire": 60,
+    "approche": 200
+  }
+}
