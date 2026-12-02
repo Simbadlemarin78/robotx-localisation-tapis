@@ -13,7 +13,8 @@ Le simulateur en ligne (moteur.js) décide-t-il comme le code du robot (jeu/) ?
    le simulateur est rejouée au robot Python), et 4 matchs avec une erreur de
    position de 5 mm (même tirage au hasard des deux côtés).
    Pour chaque match : les points, la durée, et si les gestes (prises, poses,
-   quarts de tour) sont les mêmes, dans le même ordre et aux mêmes instants.
+   quarts de tour, pierres posées par terre pour rentrer) sont les mêmes, dans
+   le même ordre et aux mêmes instants.
 """
 
 import argparse
@@ -62,7 +63,8 @@ def cartes(n=12):
 
 
 def gestes(evenements):
-    return [(t, x) for t, x in evenements if "pris (" in x or "posé (" in x or x.startswith("Quart")]
+    return [(t, x) for t, x in evenements
+            if "pris (" in x or "posé (" in x or x.startswith("Quart") or "je pose par terre" in x]
 
 
 def comparer(nom, options, bouger=None, couleur="jaune", adversaire=None, **reglages):

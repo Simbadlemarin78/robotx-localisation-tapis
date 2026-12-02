@@ -7,8 +7,10 @@ scripts/simuler_partie.py compte les contacts sans tolérance de marge."""
 import pytest
 
 from jeu import table2027 as T
+from jeu.geometrie import dans_rectangle_axes
+from jeu.monde import Monde
 from jeu.partie import ConducteurSimule, Partie, plan_apres
-from jeu.strategie import Action, couplage, strategie
+from jeu.strategie import Action, couplage, poses_retour, strategie
 from scripts.simuler_partie import jouer
 
 CHATEAU = {"B1", "B2", "D1", "D2", "T1", "T2", "T3", "T4", "P"}
@@ -128,13 +130,69 @@ def test_pile_portee_au_ras_du_bord():
 def test_adversaire_gare_devant_notre_porte(x):
     """Match de Jean du 02/12/2026 : l'adversaire se gare devant notre château et n'en bouge plus.
     Le robot pose ce qu'il peut dans un autre ordre, sans contact, sans s'approcher à moins de la
-    marge d'arrêt. (Cas extrême : il finit chargé, à moitié rentré, 5 points au lieu de 10.)"""
+    marge d'arrêt. Avant l'étape 11, il finissait chargé et à moitié rentré (5 points) : ses piles ne
+    tenaient pas au centre de la salle du trône. Maintenant il se gare à une autre place de la salle,
+    tout entier dedans (10 points)."""
     partie, cond, contacts = jouer("jaune", (x, 1000, 0), bavard=False)
     s = partie.score_final
     assert contacts == []
-    assert s["construction"] >= 16 and s["retour"] >= 5
+    assert s["construction"] >= 16 and s["retour"] == 10
     assert not any("bloqué depuis" in e[1] for e in partie.historique)
     assert partie.ecart_min_adversaire > 30
+
+
+def test_places_dans_la_salle_du_trone():
+    """Pour rentrer : le centre de la salle du trône d'abord (8 caps), puis des places décalées, où le
+    corps du robot reste tout entier dans la salle (les 10 points sont les mêmes)."""
+    m = Monde()
+    x0, y0, x1, y1 = T.salle_du_trone("jaune")
+    places = [q for q, _ in poses_retour(m)]
+    assert places[:8] == [((x0 + x1) / 2, (y0 + y1) / 2, k * 45.0) for k in range(8)]
+    assert len(places) > 8
+    assert all(dans_rectangle_axes(m.corps.place(q), x0, y0, x1, y1) for q in places)
+
+
+def test_pose_par_terre_pour_rentrer():
+    """À 39,6 s, l'adversaire se gare en (902, 915), devant notre porte, et n'en bouge plus. Le robot
+    est dehors avec 5 pierres (une pile de mur et 2 pierres sur la came) : chargé, il ne passe nulle
+    part. Avant l'étape 11, il attendait là jusqu'à la fin (30 points). Maintenant, quand il reste
+    juste le temps de rentrer, il pose par terre les 2 pierres de la came, contourne l'adversaire et
+    rentre dans la salle du trône (40 points), sans rien toucher."""
+    vu = {}
+
+    def bouger(partie, t):
+        if "la" not in vu and t >= 39.6:
+            vu["la"] = True
+            partie.placer_adversaire(902, 915, 100)
+
+    partie, cond, contacts = jouer("jaune", bouger_adversaire=bouger, bavard=False)
+    s = partie.score_final
+    lachers = [(t, x) for t, x in partie.historique if "je pose par terre" in x]
+    assert vu.get("la") and contacts == []
+    assert len(lachers) == 1 and "came (2 pierres)" in lachers[0][1]
+    assert lachers[0][0] > 65.0                          # au dernier moment : d'ici là, l'adversaire peut encore bouger
+    assert s["construction"] == 30 and s["retour"] == 10
+    assert s["pierres_portees"] == 3                     # il n'a lâché que ce qui l'empêchait de passer
+    assert partie.ecart_min_adversaire > 30
+
+
+def test_quand_repenser_a_une_situation_bloquee():
+    """Rien n'est possible : le robot y repense dans 5 s au plus, quand la patience permet autre
+    chose, 20 s avant l'heure de rentrer (c'est là qu'il cherche quoi poser par terre) et à l'instant
+    exact où il devra lâcher s'il a trouvé quoi. Pas toutes les 2 s : sur le robot, chaque recherche
+    coûte du temps de calcul."""
+    p = Partie(ConducteurSimule((1000, 1000, 0)), "jaune", journal=lambda s: None)
+    p.demarrer(t=0.0)
+    p.t_rien, p.t_ret = 60.0, 6.0                        # bloqué depuis 60 s ; il faut 6 s pour rentrer
+    assert p._revoir(60.0) == pytest.approx(65.0)        # dans 5 s
+    assert p._revoir(72.0) == pytest.approx(74.1)        # 20 s avant l'heure de rentrer (94 s)
+    assert p._revoir(90.0) == pytest.approx(94.1)        # l'heure de rentrer
+    p.deleste_a = 78.3                                   # il a trouvé quoi poser : à lâcher à 78,3 s
+    assert p._revoir(76.0) == pytest.approx(78.4)
+    p.deleste_a = 76.1                                   # c'est tout de suite : pas avant 0,5 s quand même
+    assert p._revoir(76.0) == pytest.approx(76.5)
+    p.deleste_a = 70.0                                   # instant passé : oublié
+    assert p._revoir(76.0) == pytest.approx(81.0)
 
 
 # ---------------------------------------------------------------------- garde
