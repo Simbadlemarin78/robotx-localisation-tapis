@@ -2,7 +2,6 @@
 
 import pytest
 
-from jeu.geometrie import distance_rects
 from jeu.partie import ConducteurIdeal, Partie
 from scripts.simuler_partie import jouer
 
@@ -26,7 +25,7 @@ def test_adversaire_qui_coupe_le_chemin():
 
     def bouger(partie, t):
         # Quand le robot part vers le château chargé, l'adversaire se place devant.
-        if not vu["bouge"] and partie.i_action >= 5 and partie.phase == "trajet":
+        if not vu["bouge"] and len(partie.monde.portees()) == 15 and partie.phase == "trajet":
             vu["bouge"] = True
             pose = partie.cond.pose_actuelle()
             partie.placer_adversaire(pose[0] - 600, pose[1], 0)
@@ -34,10 +33,7 @@ def test_adversaire_qui_coupe_le_chemin():
     partie, cond, collisions = jouer("jaune", bouger_adversaire=bouger, bavard=False)
     assert vu["bouge"] and collisions == []
     assert any("adversaire" in e[1] for e in partie.historique)
-    adv = partie.monde.adversaire
-    for q in cond.trace[::5]:
-        partie.monde.poses_portees(q)
-        assert min(distance_rects(r, adv) for r in partie.monde.empreinte(q)) > 40
+    assert partie.ecart_min_adversaire > 40
 
 
 def test_garde_refuse_de_foncer_dans_une_pierre():
@@ -69,3 +65,32 @@ def test_match_realiste_a_600_mm_s(couleur):
     """Accélérations, freinages et garde du vrai robot : 60 points dans les 100 s."""
     partie, cond, collisions = jouer(couleur, realiste=True, duree_match=100.0, bavard=False)
     assert collisions == [] and partie.score_final["total"] == 60 and cond.evitements == 0
+
+
+def test_adversaire_gare_devant_notre_porte():
+    """Match de Jean du 02/12/2026 : l'adversaire se gare devant notre château. Avant, le
+    robot attendait 30 s par action et finissait dehors avec 0 point. Maintenant il pose
+    ce qu'il peut dans un autre ordre, et il est rentré à la fin."""
+    partie, cond, collisions = jouer("jaune", (900, 1000, 0), realiste=True, duree_match=100.0, bavard=False)
+    s = partie.score_final
+    assert collisions == []
+    assert s["retour"] == 10 and s["construction"] >= 8
+    assert not any("bloqué depuis" in x for _, x in partie.historique)
+    assert partie.ecart_min_adversaire > 40
+
+
+def test_pas_de_pile_en_plus_si_on_ne_peut_plus_rien_poser():
+    """Adversaire garé dans notre porte : le robot ne se charge pas davantage (plus il
+    porte de piles, moins il passe) et il n'attend pas : il pose ou il rentre."""
+    partie, cond, collisions = jouer("jaune", (830, 1000, 0), realiste=True, duree_match=100.0, bavard=False)
+    assert collisions == []
+    assert partie.score_final["retour"] == 10
+    prises = [x for _, x in partie.historique if "pris (" in x]
+    assert len(prises) < 5
+
+
+def test_couplage_une_chose_par_zone():
+    from jeu.strategie import couplage
+    assert couplage([["D1"], ["D1"]]) == 1                    # deux piles pour une seule zone
+    assert couplage([["D1", "D2"], ["D1"]]) == 2              # la première cède D1 à la seconde
+    assert couplage([[], ["B1"]]) == 1

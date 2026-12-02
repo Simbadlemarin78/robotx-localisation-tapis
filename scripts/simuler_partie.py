@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 from jeu import table2027 as T
-from jeu.geometrie import chevauchent
+from jeu.geometrie import chevauchent, distance_rects
 from jeu.partie import ConducteurIdeal, ConducteurRealiste, Partie
 
 DONNEES = os.path.join(os.path.dirname(__file__), "..", "donnees")
@@ -39,6 +39,7 @@ def jouer(couleur="jaune", adversaire=None, dt=0.05, duree_max=1200.0, vitesse=6
     partie.demarrer(t=t)
     collisions = []
     t_calcul = 0.0
+    partie.ecart_min_adversaire = float("inf")
     while partie.etat == "en_cours" and t < 1000.0 + duree_max:
         t0 = time.perf_counter()
         partie.tick(t)
@@ -54,6 +55,9 @@ def jouer(couleur="jaune", adversaire=None, dt=0.05, duree_max=1200.0, vitesse=6
         cond.avancer(dt, t + dt) if realiste else cond.avancer(dt)
         with partie.verrou:
             partie.monde.poses_portees(cond.pose)
+            if partie.monde.adversaire is not None:
+                partie.ecart_min_adversaire = min(partie.ecart_min_adversaire, min(
+                    distance_rects(r, partie.monde.adversaire) for r in partie.monde.empreinte(cond.pose)))
             c = partie.monde.collisions(cond.pose, 0.0, partie.exclusions, None, bords=True)
             if c:
                 collisions.append((round(t - 1000.0, 2), cond.pose, c))

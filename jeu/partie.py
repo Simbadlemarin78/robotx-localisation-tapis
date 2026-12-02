@@ -1,14 +1,15 @@
 """
-Déroulement d'une partie simulée : enchaîne les actions de la stratégie,
-calcule les chemins, envoie les cibles une à une au pilote, prend et pose
-les pierres virtuelles, évite le robot adverse virtuel.
+Déroulement d'une partie simulée : choisit les actions, calcule les chemins,
+envoie les cibles une à une au pilote, prend et pose les pierres virtuelles,
+évite le robot adverse virtuel.
 
-Le pilote (scripts/piloter.py, ou ConducteurIdeal pour les essais) doit
-offrir :
+Le pilote (scripts/piloter.py, ou ConducteurIdeal / ConducteurRealiste pour
+les essais) doit offrir :
   pose_actuelle() -> (x, y, cap) ou None
   aller(x, y, cap, tol_mm, tol_deg) -> numéro de la cible
   etat_cible(numero) -> "en_route" | "arrive" | "annule"
   arreter_match()
+  vitesse_max() -> mm/s (facultatif)
 
 Chaque action se fait en 4 temps :
   trajet   : chemin calculé jusqu'à la pose d'approche (Q), à `marge` des pierres ;
@@ -17,10 +18,23 @@ Chaque action se fait en 4 temps :
   action   : prendre / poser / basculer (0,6 s, le temps des ventouses) ;
   recul    : retour en ligne droite à Q.
 
+Quelle action ? (_decider, corrigé le 02/12/2026 après les matchs de Jean au
+simulateur.) Le plan prévu (jeu/strategie.py) d'abord. S'il ne passe pas
+maintenant, le robot choisit lui-même la meilleure action possible : points
+gagnés par seconde, moins les points que l'action ferait perdre (une pile
+posée peut condamner une zone voisine). Avant de prendre une pile, il
+vérifie qu'il pourra encore la poser ; avant de poser, qu'il pourra encore
+rentrer. Un adversaire immobile depuis 2 s est traité comme un obstacle
+durable, un adversaire qui bouge comme un gêneur de passage. À 100 s tout
+s'arrête ; le robot rentre juste avant (10 points), en comptant le vrai chemin.
+
 La garde (mouvement_autorise), appelée 50 fois par seconde par le pilote
 avant chaque consigne, arrête le robot si, en continuant ainsi, il
 toucherait une pierre ou s'approcherait trop de l'adversaire (évitement
 obligatoire au règlement).
+
+simulateur/moteur.js est la traduction de ce fichier pour la page en ligne :
+tout changement ici doit y être reporté (python -m simulateur.verifier).
 """
 
 import math
@@ -30,20 +44,28 @@ import time
 from tapis.pilotage import AllerAuPoint, RobotSimule, integrer
 
 from . import table2027 as T
-from .geometrie import chevauchent, distance_rects
+from .geometrie import chevauchent, dans_rectangle_axes, distance_rects, vers_table
 from .monde import Monde, charger_config
-from .planificateur import Planificateur, ecart_cap, interpoler
-from .strategie import (Action, distance_table, pose_approche, poses_poser, poses_prendre, poses_retour,
-                        strategie)
+from .planificateur import BORD_CENTRE_MM, Planificateur, ecart_cap, interpoler
+from .strategie import (COTES, NOM_EMPLACEMENT, Action, _pierre_came, couplage, dans_cour, distance_table,
+                        pose_approche, poses_action, strategie, zones_libres)
 
 DUREE_MATCH_S = 100.0          # règlement : tout s'arrête ; 0 = sans limite (essais seulement)
 TEMPS_ACTION_S = 0.6           # ventouses qui aspirent ou relâchent
 TEMPS_BASCULE_S = 1.0          # quart de tour de la came
-REESSAI_S = 0.5                # bloqué : nouvel essai de chemin
-ABANDON_S = 30.0               # bloqué plus longtemps : action abandonnée
+REESSAI_S = 0.5                # rien de possible : nouvel essai
 TOL_PASSAGE = (15.0, 3.0)      # mm, degrés : coins du chemin
 TOL_ARRIVEE = (8.0, 2.0)       # pose d'approche
 TOL_ACTION = (5.0, 2.0)        # pose où l'on prend / pose
+T_GESTE, T_POSE = 5.0, 9.0     # s : approche + prendre ou poser + recul ; une pose, trajet compris
+MARGE_POSE = 8.0               # mm de jeu exigés pour dire qu'une pose reste possible (impasses)
+ADV_FIXE_S = 2.0               # adversaire immobile depuis ce temps : obstacle durable
+PATIENCE_S = 8.0               # sans rien d'autre de possible : accepter une action qui fait perdre des points
+COTES_CAME = ("gauche", "centre", "droite")
+
+
+def _retour(titre="Retour dans la salle du trône"):
+    return Action("retour", titre=titre)
 
 
 class Partie:
@@ -58,13 +80,17 @@ class Partie:
         self.duree_match = float(duree_match or 0.0)
         self.ecrire = journal or (lambda texte: print(texte, flush=True))
         self.en_marche = True
+        self.memo = {}                     # poses possibles déjà calculées (par état des pierres)
         self._reinitialiser_etat()
 
     # =========================================================== état
     def _reinitialiser_etat(self):
         self.etat = "pret"                 # pret | en_cours | pause | finie
         self.mode = None                   # match | clic
-        self.actions, self.i_action = [], 0
+        self.nominal = []                  # le plan prévu : actions qui restent
+        self.a = None                      # action en cours
+        self.devie = False                 # l'action en cours n'est pas celle du plan prévu
+        self.deja_devie = False            # le robot a quitté le plan prévu au moins une fois
         self.phase = None                  # calcul | trajet | approche | action | recul | attente
         self.plan = None                   # dict : P, Q, ids, chemin
         self.waypoints = []                # coins restants du chemin
@@ -73,16 +99,21 @@ class Partie:
         self.t0 = None
         self.t_fin = None
         self.t_action = 0.0
-        self.t_bloque = None
-        self.retour_force = False
+        self.t_retour = -9.0               # dernier essai de retour
+        self.t_chemin = -9.0               # dernier calcul du vrai chemin de retour
+        self.detour = 0.0                  # s de plus que la ligne droite pour rentrer
+        self.t_rien = None                 # depuis quand rien n'est possible
+        self.t_verif = -9.0
+        self.attente_notee = False
+        self.adv_ref = None                # (x, y, cap, t) : où l'adversaire s'est arrêté
+        self.adv_fixe = False              # immobile depuis ADV_FIXE_S
         self.etat_avant_clic = None
         self.evenements = []
         self.historique = []
         self.statut = "partie prête : place le robot dans la salle du trône puis « Démarrer »"
         self.garde_info = None
         self.score_final = None
-        self.echec = None                  # (signature, instant) : dernier chemin impossible
-        self.bloquees = {}                 # action -> position de l'adversaire qui la bloquait
+        self.echec = None                  # (signature, instant) : rien n'était possible
         self.marge_adv_plan = None         # écart à l'adversaire gardé par le chemin en cours
         self.t_garde = None                # depuis quand la garde retient le robot
 
@@ -107,7 +138,8 @@ class Partie:
             self._reinitialiser_etat()
             self.monde.adversaire = adv
             self.mode = "match"
-            self.actions = strategie(self.monde.couleur, self.actions_modele)
+            # Le retour n'est pas dans la liste : il se décide à l'horloge.
+            self.nominal = [a for a in strategie(self.monde.couleur, self.actions_modele) if a.type != "retour"]
             self.etat, self.phase, self.t0 = "en_cours", "calcul", t
             self.note(f"début de la partie ({self.monde.couleur})", t)
         return True
@@ -158,9 +190,10 @@ class Partie:
             if pose is None:
                 return False
             self.mode = "clic"
-            self.actions = [Action("aller", titre="Aller au point cliqué",
-                                   pose=(float(x), float(y), None if cap is None else float(cap)))]
-            self.i_action, self.etat, self.phase = 0, "en_cours", "calcul"
+            caps = [float(cap)] if cap is not None else [pose[2]] + [k * 45.0 for k in range(8)]
+            self.a = Action("aller", titre="Aller au point cliqué",
+                            pose=[(float(x), float(y), c % 360.0) for c in caps])
+            self.etat, self.phase = "en_cours", "calcul"
             self.exclusions = set()
         return True
 
@@ -233,6 +266,10 @@ class Partie:
                 self.note(self.statut)
             time.sleep(max(0.0, periode - (time.monotonic() - t)))
 
+    def reste(self, t):
+        """Secondes avant la fin du match (très grand s'il n'y a pas de limite)."""
+        return self.duree_match - (t - self.t0) if self.duree_match and self.mode == "match" else 1e9
+
     def tick(self, t):
         pose = self.cond.pose_actuelle()
         if pose is None:
@@ -241,15 +278,26 @@ class Partie:
             self.monde.poses_portees(pose)
             if self.etat != "en_cours":
                 return
-            if self.mode == "match" and self.duree_match:
-                if t - self.t0 >= self.duree_match:
-                    self._finir(t, pose, f"fin des {self.duree_match:.0f} s")
-                    return
-                if not self.retour_force and t - self.t0 >= self.duree_match - self._temps_retour(pose):
-                    self._forcer_retour(t)
+            if self.reste(t) <= 0:
+                self._finir(t, pose, f"fin des {self.duree_match:.0f} s")
+                return
+            adv, r = self.monde.adversaire, self.adv_ref
+            if adv is None:
+                self.adv_ref, self.adv_fixe = None, False
+            else:
+                if r is None or math.hypot(adv.cx - r[0], adv.cy - r[1]) > 40.0 or abs(ecart_cap(adv.cap, r[2])) > 8.0:
+                    self.adv_ref = (adv.cx, adv.cy, adv.cap, t)
+                self.adv_fixe = t - self.adv_ref[3] >= ADV_FIXE_S
             phase = self.phase
+        # Il faut rentrer : on interrompt un trajet ou un recul, jamais une prise ou une pose en cours.
+        if (self.mode == "match" and phase in ("trajet", "recul") and self.a.type != "retour"
+                and self.reste(t) <= self._temps_retour(pose, t) and t - self.t_retour > 1.0):
+            with self.verrou:
+                if phase == "recul" and self.nominal and self.nominal[0] is self.a:
+                    self.nominal.pop(0)          # le geste est fait : seul le recul est écourté
+                phase = self.phase = "calcul"
         if phase == "calcul":
-            self._preparer(t, pose)
+            self._decider(t, pose)
         elif phase in ("trajet", "approche", "recul"):
             self._suivre(t, pose)
         elif phase == "action" and t >= self.t_action:
@@ -257,176 +305,509 @@ class Partie:
         elif phase == "attente" and t >= self.t_action:
             self.phase = "calcul"
 
-    # ------------------------------------------------------------ actions
-    def _action(self):
-        return self.actions[self.i_action] if self.i_action < len(self.actions) else None
+    # ================================================ outils de décision
+    def _vmax(self):
+        return self.cond.vitesse_max() if hasattr(self.cond, "vitesse_max") else 400.0
 
-    def _preparer(self, t, pose):
-        """Choisit la pose de l'action et calcule le chemin jusqu'à son approche."""
-        a = self._action()
-        if a is None:
-            if self.mode == "clic":
-                self._fin_clic("arrivé")
-            else:
-                self._finir(t, pose, "stratégie terminée")
-            return
+    def _planifier(self, m, depart, buts, marge_adversaire):
+        self.planif.monde = m
+        return self.planif.planifier(depart, buts, marge_adversaire=marge_adversaire)
+
+    def _lire(self, m):
+        """Prépare les vérifications rapides du planificateur pour ce monde."""
+        self.planif.lire(m, (m.signature(), None if m.adversaire is None else m.adversaire.cle()))
+
+    def _zones_libres(self, m):
+        cle = ("zones", m.signature())
+        z = self.memo.get(cle)
+        if z is None:
+            z = self.memo[cle] = zones_libres(m)
+        return z
+
+    def _chez_soi(self, pose):
+        x0, y0, x1, y1 = T.salle_du_trone(self.monde.couleur)
+        return dans_rectangle_axes(self.monde.corps.place(pose), x0, y0, x1, y1)
+
+    def _temps_retour(self, pose, t):
+        """Temps qu'il faut pour rentrer dans la salle du trône. Dans les 30
+        dernières secondes, le vrai chemin est recalculé toutes les 3 s (un
+        détour peut être long) ; sinon, la ligne droite."""
+        x0, y0, x1, y1 = T.salle_du_trone(self.monde.couleur)
+        v = max(50.0, 0.5 * self._vmax())
+        droit = math.hypot((x0 + x1) / 2 - pose[0], (y0 + y1) / 2 - pose[1]) / v + 5.0
+        if self.reste(t) < 30.0 and t - self.t_chemin >= 3.0:
+            self.t_chemin = t
+            with self.verrou:
+                m = self.monde.copie()
+            buts = [o["Q"] for o in self._poses(m, _retour())]
+            marge = m.marges["arret_adversaire"] + 2.0 if m.adversaire is not None else None
+            chemin = self._planifier(m, pose, buts, marge) if buts else None
+            if chemin is not None:
+                d = 3.0 + sum(math.hypot(b[0] - a[0], b[1] - a[1]) / v + abs(math.radians(ecart_cap(b[2], a[2]))) + 0.5
+                              for a, b in zip(chemin, chemin[1:]))
+                self.detour = max(0.0, d - droit)
+        return droit + self.detour
+
+    # ------------------------------------------- quelle action maintenant ?
+    def _decider(self, t, pose):
         with self.verrou:
-            if a.type == "basculer":
-                if not self.monde.peut_basculer():
-                    self._reporter_ou_abandonner(t, a, "quart de tour impossible : une pile avant de côté est encore là")
+            m = self.monde.copie()
+            if self.cible is not None and self.cond.etat_cible(self.cible[0]) == "en_route":
+                self.cond.arreter_match()
+            self.cible = None
+        if self.mode == "clic":
+            if not self._essayer(t, pose, m, self.a):
+                with self.verrou:
+                    self._fin_clic("aucun chemin possible")
+            return
+        adv = m.adversaire
+        sig = (None if adv is None else adv.cle(), m.signature(), round(pose[0] / 20), round(pose[1] / 20),
+               round(pose[2] / 5))
+        if self.echec is not None and self.echec[0] == sig and t < self.echec[1]:
+            self.phase, self.t_action = "attente", t + REESSAI_S     # rien n'a bougé : inutile de recalculer
+            return
+        chez_soi = self._chez_soi(pose)
+        if adv is not None and self._degager(t, pose, m):
+            return
+        if self.reste(t) <= self._temps_retour(pose, t):            # il est temps de rentrer (10 points)
+            if chez_soi and self.reste(t) <= 12.0:
+                self._finir(t, pose, "de retour dans la salle du trône")
+                return
+            if not chez_soi and t - self.t_retour > 1.0:
+                self.t_retour = t
+                if self._essayer(t, pose, m, _retour()):
                     return
-                self.monde.basculer(a.emplacement)
-                self.statut = a.titre
-                self.note(a.titre, t)
-                self.phase, self.t_action = "action", t + TEMPS_BASCULE_S
-                self.plan = {"type": "basculer"}
-                return
-            copie = self.monde.copie()
-        adv = copie.adversaire
-        signature = (id(a), None if adv is None else adv.cle(), round(pose[0] / 20), round(pose[1] / 20),
-                     round(pose[2] / 5))
-        if self.echec is not None and self.echec[0] == signature and t < self.echec[1]:
-            self.phase, self.t_action = "attente", t + REESSAI_S       # rien n'a bougé : pas la peine de recalculer
-            return
-        self.statut = f"{a.titre} : je calcule le chemin"
-        self.planif.monde = copie
-        marges = copie.marges
-        candidats = self._candidats(copie, a, pose)
-        if not candidats:
-            self._reporter_ou_abandonner(t, a, f"{a.titre} : rien à prendre ou à poser pour l'instant")
-            return
-        valides = []
-        for _, P, ids in sorted(candidats, key=lambda c: c[0]):
-            exclus = ids if a.type == "prendre" else ()
-            if copie.collisions(P, 0.0, exclus, None):
-                continue
-            Q = self._approche_valable(copie, a, P, exclus)
-            if Q is not None:
-                valides.append((P, Q, ids))
-        if not valides:
-            self._abandonner(t, f"{a.titre} : impossible, la place est prise")
-            return
-        buts = [Q for _, Q, _ in valides]
-        # Écart à garder avec l'adversaire : 150 mm, sauf s'il est déjà plus
-        # près (il est venu vers nous) : alors ne pas s'en approcher davantage,
-        # sinon le robot ne pourrait même pas s'éloigner de lui.
-        marge_adv = marges["adversaire"]
-        if adv is not None:
-            ecart = min(distance_rects(r, adv) for r in copie.empreinte(pose))
-            marge_adv = min(marge_adv, max(marges["arret_adversaire"], ecart - 10.0))
-        chemin = self.planif.planifier(pose, buts, marge_adversaire=marge_adv)
-        methode = self.planif.dernier_calcul.get("methode")
-        if chemin is None:
-            if adv is not None and self.planif.planifier(pose, buts) is not None:
-                self.echec = (signature, t + 5.0)
-                self._bloque_par_adversaire(t, a)
-            else:
-                self._abandonner(t, f"{a.titre} : aucun chemin possible ({methode})")
-            return
-        P, Q, ids = valides[chemin.indice]
-        with self.verrou:
-            if self.etat != "en_cours":
-                return
-            self.t_bloque, self.echec = None, None
-            self.marge_adv_plan = marge_adv
-            self.bloquees.pop(id(a), None)
-            self.plan = {"P": P, "Q": Q, "ids": list(ids), "chemin": chemin, "type": a.type}
-            self.waypoints = list(chemin[1:])
-            self.phase = "trajet"
-            self.statut = a.titre
-            self.note(f"{a.titre} ({methode}, {chemin.longueur():.0f} mm)", t)
-            self._envoyer_suivant()
+        # Le plan prévu d'abord, sauf s'il fait perdre des points (une pile posée peut condamner
+        # une zone) ; sinon la meilleure autre action. Celles qui coûtent : après 8 s sans rien d'autre.
+        while self.nominal and not self._faisable(m, self.nominal[0]):
+            self.nominal.pop(0)
+        a = self.nominal[0] if self.nominal else None
+        patient = self.t_rien is not None and t - self.t_rien > PATIENCE_S
+        # Ce que vaut l'action prévue, si c'est une pose (les autres ne font rien perdre). Tant que
+        # le robot n'a jamais quitté le plan prévu, son ordre est le bon : inutile de le vérifier.
+        verifier = a is not None and a.type == "poser" and self.deja_devie
+        nom = self._evaluer_pose(t, pose, m, a, len(m.portees(a.emplacement)) + 5 if a.pierre is None else 6) \
+            if verifier else None
+        temps = a is None or a.type != "prendre" or self.reste(t) > T_GESTE + T_POSE * (len(m.portees()) / 3 + 1)
 
-    # ------------------------------------------- ordre des actions
-    def _faisable(self, a):
-        """L'action peut-elle se faire maintenant (sans compter l'adversaire) ?"""
-        m = self.monde
+        def prevu(sans_perte):
+            if a is None or not temps:
+                return False
+            if verifier and (nom is None or (nom["perte"] != 0 if sans_perte else nom["gain"] <= nom["perte"])):
+                return False
+            return self._essayer(t, pose, m, a)
+
+        if prevu(True):
+            self.t_rien, self.devie = None, False
+            return
+        tous = self._choix(t, pose, m)
+        liste = [c for c in tous if c["gain"] > c["perte"]][:12]
+        for c in liste:
+            if c["perte"] == 0 and self._essayer(t, pose, m, c["a"]):
+                if a is not None and not self.devie:
+                    self.note(f"« {a.titre} » ne passe pas maintenant : je fais autre chose", t)
+                self.t_rien, self.devie, self.deja_devie = None, True, True
+                return
+        if patient:
+            if prevu(False):
+                self.t_rien, self.devie = None, False
+                return
+            for c in liste:
+                if c["perte"] > 0 and self._essayer(t, pose, m, c["a"]):
+                    self.t_rien, self.devie, self.deja_devie = None, True, True
+                    return
+        # Plus rien à porter ni à prendre (ou, sans limite de temps, plus rien de possible) : rentrer et finir.
+        if a is None and not m.portees() and (not tous or not self.duree_match):
+            if chez_soi:
+                self._finir(t, pose, "de retour dans la salle du trône")
+                return
+            if self._essayer(t, pose, m, _retour()):
+                return
+        # Rien n'est possible pour l'instant : attendre 4 s sur place, puis aller attendre à la maison.
+        if self.t_rien is None:
+            self.t_rien = t
+        if not chez_soi and t - self.t_rien > 4.0 and t - self.t_retour > 1.0:
+            self.t_retour = t
+            if self._essayer(t, pose, m, _retour("Rien de possible : j'attends dans la salle du trône")):
+                return
+        if not self.attente_notee:
+            self.attente_notee = True
+            self.note("aucune action possible : j'attends que l'adversaire bouge", t)
+        self.statut = "Aucune action possible : j'attends que l'adversaire bouge"
+        self.echec = (sig, t + 5.0)
+        self.phase, self.t_action = "attente", t + REESSAI_S
+
+    def _degager(self, t, pose, m):
+        """L'adversaire est à moins de 5 cm : reculer de 16 cm dans la direction
+        qui s'en éloigne le mieux sans rien toucher. Sans cela, aucun chemin
+        ne peut partir d'ici."""
+        adv = m.adversaire
+
+        def ecart(q):
+            return min(distance_rects(r, adv) for r in m.empreinte(q))
+
+        d = ecart(pose)
+        if d >= m.marges["arret_adversaire"]:
+            return False
+        base = math.degrees(math.atan2(pose[1] - adv.cy, pose[0] - adv.cx))
+        self._lire(m)
+        for da in (0, 30, -30, 60, -60, 90, -90):
+            ang = math.radians(base + da)
+            q = (pose[0] + 160.0 * math.cos(ang), pose[1] + 160.0 * math.sin(ang), pose[2])
+            if not (BORD_CENTRE_MM <= q[0] <= T.TABLE_X - BORD_CENTRE_MM
+                    and BORD_CENTRE_MM <= q[1] <= T.TABLE_Y - BORD_CENTRE_MM) or ecart(q) < d + 30.0:
+                continue
+            if not self.planif.troncon(pose, q, 0.0):
+                continue
+            with self.verrou:
+                if self.etat != "en_cours":
+                    return True
+                self._lancer(Action("degager", titre="Je m'écarte de l'adversaire"))
+                self.plan = {"P": q, "Q": q, "ids": [], "type": "degager", "chemin": [pose, q]}
+                self.waypoints, self.marge_adv_plan, self.phase = [q], None, "trajet"
+                self.note("l'adversaire est collé à moi : je m'écarte", t)
+                self._envoyer_suivant()
+            return True
+        return False
+
+    def _choix(self, t, pose, m):
+        """Actions possibles, la plus rentable d'abord : points gagnés par
+        seconde, moins les points qu'elle ferait perdre (une pile posée peut
+        fermer l'accès à une autre zone). Liste de {a, gain, perte, taux}."""
+        reste, v, out = self.reste(t), 0.55 * self._vmax(), []
+        murs_l, tours_l = self._zones_libres(m)
+
+        def trajet(poses):
+            return self._trajet(poses, pose, v)
+
+        def poser(a, points):
+            c = self._evaluer_pose(t, pose, m, a, points)
+            if c is not None:
+                out.append(c)
+
+        for e in ("avant",) + COTES:
+            portees = m.portees(e)
+            if not portees:
+                continue
+            if not portees[0].debout:
+                for z in murs_l:
+                    poser(Action("poser", e, z, titre=f"Mur {z} ({NOM_EMPLACEMENT[e]})"), len(portees) + 5)
+            else:
+                for c in COTES_CAME:
+                    if _pierre_came(portees, c) is not None:
+                        for z in tours_l:
+                            poser(Action("poser", e, z, pierre=c, titre=f"Tour {z}"), 6)
+        came = m.portees("avant")
+        couchee = bool(came) and not came[0].debout
+        piles = sum(1 for e in COTES if not m.emplacement_vide(e))
+        t_poses = T_POSE * (piles + (3 if couchee else sum(1 for p in came if p.debout)))
+        if couchee and m.peut_basculer() and tours_l:
+            a = Action("basculer", "avant", titre="Quart de tour de la came")
+            poses = self._poses(m, a)
+            duree = (0.0 if dans_cour(m, pose) else (trajet(poses) if poses else 1e9)) + 1
+            if duree + T_POSE < reste:
+                out.append({"a": a, "gain": 6, "perte": 0, "taux": 6 / (duree + T_GESTE)})
+        zones_mur, zones_tour = T.murs(m.couleur), T.tours(m.couleur)
+
+        def prendre(e, gain, t_apres, lieux):
+            for c, (x, y, _) in T.CARRIERES.items():
+                a = Action("prendre", e, c, titre=f"Prendre {c.replace('_', ' ')} ({NOM_EMPLACEMENT[e]})")
+                poses = self._poses(m, a)
+                if not poses:
+                    continue
+                duree = trajet(poses) + T_GESTE + min(math.hypot(lx - x, ly - y) for lx, ly in lieux) / v + t_apres
+                if duree + t_poses < reste:
+                    out.append({"a": a, "gain": gain, "perte": 0, "taux": gain / duree})
+
+        murs_sans_porte = [z for z in murs_l if z != "P"]
+        if len(murs_sans_porte) > piles:
+            for e in COTES:
+                if m.emplacement_vide(e):
+                    prendre(e, 8, T_GESTE, [(zones_mur[z].cx, zones_mur[z].cy) for z in murs_sans_porte])
+        n = min(3, len(tours_l))
+        if not came and n:
+            prendre("avant", 6 * n, 1 + n * T_POSE, [zones_tour[z] for z in tours_l])
+        return sorted(out, key=lambda c: -c["taux"])
+
+    @staticmethod
+    def _trajet(poses, pose, v):
+        """Temps (s) pour rejoindre la plus proche de ces poses, à vol d'oiseau."""
+        return min(math.hypot(o["P"][0] - pose[0], o["P"][1] - pose[1]) / v
+                   + abs(math.radians(ecart_cap(o["P"][2], pose[2]))) for o in poses)
+
+    def _evaluer_pose(self, t, pose, m, a, points):
+        """Ce que vaut cette pose : {a, gain, perte, taux}, ou None si elle est impossible."""
+        reste = self.reste(t)
+        poses = self._poses(m, a)
+        if not poses:
+            return None
+        duree = self._trajet(poses, pose, 0.55 * self._vmax()) + T_GESTE
+        if duree > reste + 2:
+            return None
+
+        def plafond(x):
+            return 8 * max(0, math.floor(x / T_POSE))
+
+        m2 = m.copie()
+        m2.poser(a.emplacement, poses[0]["P"], poses[0]["ids"])
+        m2.poses_portees(pose)
+        # Après cette pose : si plus rien de ce qui reste à bord ne peut être posé, c'est une impasse.
+        apres = 0 if self._impasse(m2) else self._potentiel(m2)
+        perte = max(0, min(self._potentiel(m), plafond(reste)) - points - min(apres, plafond(reste - duree)))
+        return {"a": a, "gain": points, "perte": perte, "taux": (points - perte) / duree}
+
+    def _empeche(self, m, parts, o):
+        """L'adversaire, garé (immobile depuis 2 s), empêche-t-il ce geste ?
+        `parts` : la hitbox du robot (repère du robot)."""
+        if not self.adv_fixe or m.adversaire is None:
+            return False
+        adv = m.adversaire.gonfle(m.marges["arret_adversaire"])
+        P, Q = o["P"], o["Q"]
+        n = max(1, math.ceil(math.hypot(P[0] - Q[0], P[1] - Q[1]) / 20.0))
+        for i in range(n + 1):
+            q = interpoler(Q, P, i / n)
+            if any(chevauchent(r.place(q), adv) for r in parts):
+                return True
+        return False
+
+    def _impasse(self, m):
+        """Vrai si le robot porte encore quelque chose et ne peut rien en poser
+        tout de suite, tel qu'il est chargé (la came couchée compte si elle
+        peut tourner). 8 mm de jeu exigés : une pierre posée à 5 mm près ne
+        doit pas suffire à tout bloquer."""
+        murs_l, tours_l = self._zones_libres(m)
+        parts, came = m.empreinte_robot(), m.portees("avant")
+
+        def tout(a):
+            for o in self._poses(m, a):
+                if self._empeche(m, parts, o):
+                    continue
+                self._lire(m)
+                if self.planif.pose_libre(o["P"], MARGE_POSE):
+                    return True
+            return False
+
+        charge = False
+        for e in COTES:
+            if not m.emplacement_vide(e):
+                charge = True
+                if any(tout(Action("poser", e, z)) for z in murs_l):
+                    return False
+        if came:
+            charge = True
+            if not came[0].debout:
+                if m.peut_basculer() or any(tout(Action("poser", "avant", z)) for z in murs_l):
+                    return False
+            else:
+                for c in COTES_CAME:
+                    if _pierre_came(came, c) is not None and any(tout(Action("poser", "avant", z, pierre=c)) for z in tours_l):
+                        return False
+        return charge
+
+    def _potentiel(self, m):
+        """Points que le robot peut encore marquer avec ce qu'il porte, une seule
+        chose par zone : chaque pile de côté dans une zone de mur (pas la
+        porte, réservée à la fin), chaque pierre de la came sur une tour, à
+        condition que les piles avant puissent partir (sinon la came ne peut
+        pas tourner). Chaque chose est regardée seule : c'est un maximum."""
+        cle = ("potentiel", m.signature(), None if not self.adv_fixe or m.adversaire is None else m.adversaire.cle())
+        if cle in self.memo:
+            return self.memo[cle]
+        murs_l, tours_l = self._zones_libres(m)
+        piles, devant, pierres = [], [], []
+
+        def ok(seul, a):
+            parts = seul.empreinte_robot()
+            return any(not self._empeche(seul, parts, o) for o in self._poses(seul, a))
+
+        for e in COTES:
+            if m.emplacement_vide(e):
+                continue
+            seul = self._seul(m, e)
+            zones = [z for z in murs_l if z != "P" and ok(seul, Action("poser", e, z))]
+            piles.append(zones)
+            if e.endswith("avant"):
+                devant.append(zones)
+        if m.portees("avant") and couplage(devant) == len(devant):
+            seul = self._seul(m, "avant")
+            for c in COTES_CAME:
+                if _pierre_came(seul.portees("avant"), c) is not None:
+                    pierres.append([z for z in tours_l if ok(seul, Action("poser", "avant", z, pierre=c))])
+        self.memo[cle] = 8 * couplage(piles) + 6 * couplage(pierres)
+        return self.memo[cle]
+
+    @staticmethod
+    def _seul(m, e):
+        """Le même monde où le robot ne porterait que cet emplacement (came : pierres debout)."""
+        s = m.copie()
+        for p in s.pierres:
+            if p.etat == "portee" and p.emplacement != e:
+                p.etat = "ailleurs"
+        s.change()
+        if e == "avant" and not s.portees(e)[0].debout:
+            s.basculer(e)
+        return s
+
+    def _poses(self, m, a):
+        """Poses possibles pour cette action dans ce monde, sans compter
+        l'adversaire : liste de {P, Q, ids}. Ne dépend pas de l'endroit où est
+        le robot : gardé en mémoire."""
+        cle = (m.signature(), a.type, a.emplacement, a.cible, a.pierre,
+               tuple(a.pose) if a.type == "aller" else None)
+        poses = self.memo.get(cle)
+        if poses is None:
+            poses = []
+            if len(self.memo) > 20000:
+                self.memo.clear()
+            for P, ids in poses_action(m, a):
+                Q = self._valable(m, a, P, ids)
+                if Q is not None:
+                    poses.append({"P": P, "Q": Q, "ids": list(ids)})
+            self.memo[cle] = poses
+        return poses
+
+    def _valable(self, m, a, P, ids):
+        """Cette pose est-elle possible (sans compter l'adversaire) ? Renvoie son point d'approche."""
+        b = BORD_CENTRE_MM
+        if not (b <= P[0] <= T.TABLE_X - b and b <= P[1] <= T.TABLE_Y - b):
+            return None
+        # La zone de la porte ferme le château : on n'y pose que de l'intérieur, pour pouvoir rentrer,
+        # et seulement en dernier : une fois la porte fermée, le robot ne sort plus avec une pile.
+        if a.type == "poser" and a.cible == "P" and ((P[0] if m.couleur == "jaune" else T.TABLE_X - P[0]) > 850.0
+                                                     or len(m.portees()) > len(ids)):
+            return None
+        exclus = tuple(ids) if a.type == "prendre" else ()
+        self._lire(m)
+        if not self.planif.pose_libre(P, 0.0, exclus):
+            return None
+        if a.type not in ("prendre", "poser"):
+            return P
+        d0 = m.marges["approche"]
+        for d in (d0, 0.75 * d0, 0.5 * d0):
+            Q = pose_approche(m, P, a.emplacement, d)
+            if self.planif.pose_libre(Q, m.marges["planification"]) and self.planif.troncon(Q, P, 0.0, exclus):
+                return Q
+        return None
+
+    def _faisable(self, m, a):
+        """L'action a-t-elle de quoi se faire (sans compter les chemins) ?"""
         if a.type == "prendre":
             return bool(m.carriere(a.cible)) and m.emplacement_vide(a.emplacement)
         if a.type == "poser":
             portees = m.portees(a.emplacement)
+            murs_l, tours_l = self._zones_libres(m)
+            if a.cible not in murs_l and a.cible not in tours_l:
+                return False
             if a.pierre is not None:
-                from .strategie import _pierre_came
                 return _pierre_came(portees, a.pierre) is not None
             return bool(portees) and not any(p.debout for p in portees)
         if a.type == "basculer":
             return m.peut_basculer() and any(not p.debout for p in m.portees(a.emplacement))
+        return True
+
+    def _essayer(self, t, pose, m, a):
+        """Cherche un chemin vers cette action et la lance. Faux si c'est impossible maintenant."""
+        ma, adv = m.marges, m.adversaire
+        if a.type == "basculer" and dans_cour(m, pose):
+            with self.verrou:
+                if self.etat != "en_cours":
+                    return True
+                self.monde.basculer(a.emplacement)
+                self._lancer(a)
+                self.note(a.titre, t)
+                self.phase, self.t_action, self.plan = "action", t + TEMPS_BASCULE_S, {"type": "basculer"}
+            return True
+        ok = self._poses(m, a)
+        if not ok:
+            return False
+        # Écart à l'adversaire : 70 mm si ça passe, sinon 52 mm (la garde freine à 50).
+        ici = min(distance_rects(r, adv) for r in m.empreinte(pose)) if adv is not None else 0.0
+        for g in ((ma["adversaire"], ma["arret_adversaire"] + 2.0) if adv is not None else (None,)):
+            marge = None if g is None else min(g, max(ma["arret_adversaire"], ici - 10.0))
+            self._lire(m)
+            # Le geste lui-même (dernière ligne droite) ne doit pas frôler l'adversaire.
+            bons = ok if marge is None else [
+                o for o in ok if self.planif.troncon(o["Q"], o["P"], 0.0, tuple(o["ids"]) if a.type == "prendre" else (),
+                                                     ma["arret_adversaire"])]
+            chemin = self._planifier(m, pose, [o["Q"] for o in bons], marge) if bons else None
+            if chemin is None:
+                continue
+            methode, o = self.planif.dernier_calcul.get("methode"), bons[chemin.indice]
+            prevue = bool(self.nominal) and self.nominal[0] is a
+            if a.type == "prendre" and not self._pourra_deposer(m, a, o, toujours=not prevue):
+                return False
+            if a.type == "poser" and not self._pourra_rentrer(m, a, o):
+                return False
+            with self.verrou:
+                if self.etat != "en_cours":
+                    return True
+                self._lancer(a)
+                self.marge_adv_plan = marge
+                self.plan = {"P": o["P"], "Q": o["Q"], "ids": list(o["ids"]), "chemin": chemin, "type": a.type}
+                self.waypoints, self.phase = list(chemin[1:]), "trajet"
+                self.note(f"{a.titre} ({methode}, {chemin.longueur():.0f} mm)", t)
+                self._envoyer_suivant()
+            return True
         return False
 
-    def _bloque_par_adversaire(self, t, a):
-        """L'adversaire bloque cette action : faire d'abord la suivante qui est
-        possible et pas déjà bloquée par l'adversaire là où il est (au plus 3
-        fois pour une même action), sinon attendre."""
-        adv = self.monde.adversaire
-        cle_adv = None if adv is None else adv.cle()
-        self.bloquees[id(a)] = cle_adv
-        for j in range(self.i_action + 1, len(self.actions)):
-            b = self.actions[j]
-            # La came prend sa pile avant les côtés : une fois les côtés chargés,
-            # leurs piles passeraient à 10 mm de la carrière du centre.
-            came_dabord = a.type == "prendre" and a.emplacement == "avant" and b.type == "prendre"
-            if (self._faisable(b) and a.reports < 3 and not came_dabord
-                    and self.bloquees.get(id(b), "jamais") != cle_adv):
-                a.reports += 1
-                self.actions.pop(self.i_action)
-                self.actions.insert(j, a)
-                self.note(f"l'adversaire bloque « {a.titre} » : je fais d'abord « {b.titre} »", t)
-                self.phase, self.echec = "calcul", None
-                return
-        self._attendre(t, f"{a.titre} : l'adversaire bloque le passage, j'attends qu'il bouge")
+    def _pourra_deposer(self, m, a, o, toujours=False):
+        """Avant de prendre une pile : le robot, plus encombrant ensuite,
+        pourra-t-il encore aller poser quelque chose ? Vérifié pour une pile
+        du plan prévu seulement si l'adversaire est garé (sinon le plan est
+        bon) ; toujours pour une pile que le robot choisit lui-même (château
+        déjà fermé : il n'y entrerait plus avec une pile)."""
+        if not toujours and (m.adversaire is None or not self.adv_fixe):
+            return True
+        arret = m.marges["arret_adversaire"]
+        m2 = m.copie()
+        m2.prendre(a.emplacement, o["ids"], o["P"])
+        murs_l, tours_l = self._zones_libres(m2)
+        buts = []
 
-    def _reporter_ou_abandonner(self, t, a, raison):
-        """L'action n'a pas encore de quoi se faire (pile pas encore prise,
-        came pas encore basculée, côtés avant pas encore vidés) : la placer
-        après l'action qui la rendra possible ; sinon l'abandonner."""
-        dependances = []
-        for j in range(self.i_action + 1, len(self.actions)):
-            b = self.actions[j]
-            if a.type == "poser" and b.type == "prendre" and b.emplacement == a.emplacement:
-                dependances.append(j)
-            if a.type == "poser" and a.pierre is not None and b.type == "basculer":
-                dependances.append(j)
-            if a.type == "basculer" and b.type == "poser" and b.emplacement in ("gauche_avant", "droite_avant"):
-                dependances.append(j)
-        if dependances and a.reports < 6:
-            a.reports += 1
-            j = max(dependances)
-            self.actions.pop(self.i_action)
-            self.actions.insert(j, a)
-            self.note(f"« {a.titre} » attendra « {self.actions[j - 1].titre} »", t)
-            self.phase = "calcul"
-            return
-        self._abandonner(t, raison)
+        def ajouter(b):
+            for q in self._poses(m2, b):
+                self._lire(m2)
+                if self.planif.troncon(q["Q"], q["P"], 0.0, (), arret):
+                    buts.append(q["Q"])
 
-    def _candidats(self, monde, a, pose):
-        """(coût minimal estimé, pose P de l'action, pierres concernées)."""
-        if a.type == "prendre":
-            liste = poses_prendre(monde, a.emplacement, a.cible)
-        elif a.type == "poser":
-            liste = poses_poser(monde, a.emplacement, a.cible, a.pierre)
-        elif a.type == "retour":
-            liste = poses_retour(monde)
-        elif a.type == "aller":
-            x, y, cap = a.pose
-            caps = [pose[2] if cap is None else cap] + ([k * 45.0 for k in range(8)] if cap is None else [])
-            liste = [((x, y, c % 360.0), []) for c in caps]
-        else:
-            liste = []
-        return [(distance_table(pose, P) + abs(math.radians(ecart_cap(P[2], pose[2]))) * 200.0, P, ids)
-                for P, ids in liste]
+        for e in COTES:
+            if not m2.emplacement_vide(e):
+                for z in murs_l:
+                    ajouter(Action("poser", e, z))
+        came = m2.portees("avant")
+        if came and not came[0].debout:
+            if m2.peut_basculer():
+                ajouter(Action("basculer", "avant"))
+            for z in murs_l:
+                ajouter(Action("poser", "avant", z))
+        for c in COTES_CAME:
+            if _pierre_came(came, c) is not None:
+                for z in tours_l:
+                    ajouter(Action("poser", "avant", z, pierre=c))
+        return bool(buts) and self._planifier(m2, o["Q"], buts, None if m2.adversaire is None else arret + 2.0) is not None
 
-    def _approche_valable(self, monde, a, P, exclus):
-        if a.type not in ("prendre", "poser"):
-            return P
-        d0 = monde.marges["approche"]
-        for d in (d0, 0.75 * d0, 0.5 * d0):
-            Q = pose_approche(monde, P, a.emplacement, d)
-            if monde.collisions(Q, monde.marges["planification"], (), None):
-                continue
-            if self.planif.troncon_libre(Q, P, 0.0, exclus, None):
-                return Q
-        return None
+    def _pourra_rentrer(self, m, a, o):
+        """Avant de poser : une fois cette pile posée, le robot pourra-t-il
+        encore rentrer dans la salle du trône ? (Seulement quand l'adversaire
+        est garé à moins de 900 mm de notre porte : c'est là qu'il peut nous
+        enfermer dehors.)"""
+        adv, porte = m.adversaire, T.murs(m.couleur)["P"]
+        if adv is None or not self.adv_fixe or math.hypot(adv.cx - porte.cx, adv.cy - porte.cy) > 900.0:
+            return True
+        m2 = m.copie()
+        m2.poser(a.emplacement, o["P"], o["ids"])
+        m2.poses_portees(o["Q"])
+        if self._chez_soi(o["Q"]):
+            return True
+        buts = [q["Q"] for q in self._poses(m2, _retour())]
+        return bool(buts) and self._planifier(m2, o["Q"], buts, m.marges["arret_adversaire"] + 2.0) is not None
 
+    def _lancer(self, a):
+        self.a, self.statut = a, a.titre
+        self.echec, self.attente_notee = None, False
+        self.exclusions, self.t_garde, self.garde_info = set(), None, None
+
+    # ------------------------------------------------------- exécution
     def _envoyer(self, pose, tol):
         n = self.cond.aller(pose[0], pose[1], pose[2], tol[0], tol[1])
         self.cible = (n, pose)
@@ -441,7 +822,7 @@ class Partie:
             if self.cible is None:
                 self.phase = "calcul"
                 return
-            etat = self.cond.etat_cible(self.cible[0])
+            etat, a = self.cond.etat_cible(self.cible[0]), self.a
             if etat == "annule":
                 if self.mode == "clic":
                     self._fin_clic("annulé")
@@ -449,27 +830,47 @@ class Partie:
                     self.etat, self.statut = "pause", "pause (STOP)"
                     self.note("STOP : partie en pause")
                 return
-            if self.phase == "trajet" and self._chemin_bloque(pose):
+            if self.phase == "trajet" and a.type != "degager" and self._chemin_bloque(pose):
                 self.cond.arreter_match()
+                self.cible = None
                 self.note("l'adversaire coupe mon chemin : je cherche un autre passage", t)
                 self.phase = "calcul"
                 return
+            verifier = (self.phase == "trajet" and a.type == "prendre" and self.monde.adversaire is not None
+                        and self.adv_fixe and t - self.t_verif >= 1.0)
+            if verifier:
+                self.t_verif = t
+                m = self.monde.copie()
+        if verifier and not self._pourra_deposer(m, a, self.plan):
+            # L'adversaire s'est garé : prendre cette pile n'est plus une bonne idée.
+            self.note(f"je renonce à « {a.titre} » : je ne pourrais plus rien poser ensuite", t)
+            self.phase = "calcul"
+            return
+        with self.verrou:
             if self.garde_info and etat == "en_route":
-                self.statut = f"{self._action().titre} : évitement ({self.garde_info})"
-                self.t_garde = self.t_garde or t
+                self.statut = f"{a.titre} : évitement ({self.garde_info})"
+                if self.t_garde is None:
+                    self.t_garde = t
                 if self.phase == "trajet" and t - self.t_garde > 1.5:
                     # La garde le retient depuis un moment : chercher un autre chemin.
                     self.cond.arreter_match()
-                    self.t_garde, self.garde_info = None, None
+                    self.cible, self.t_garde, self.garde_info = None, None, None
                     self.phase = "calcul"
                     return
             else:
                 self.t_garde = None
+                if etat == "en_route":
+                    self.statut = a.titre
             if etat != "arrive":
                 return
             if self.phase == "trajet":
                 if self.waypoints:
                     self._envoyer_suivant()
+                    return
+                if a.type == "basculer":
+                    self.monde.basculer(a.emplacement)
+                    self.note(a.titre, t)
+                    self.phase, self.t_action, self.plan = "action", t + TEMPS_BASCULE_S, {"type": "basculer"}
                     return
                 if self.plan["Q"] == self.plan["P"]:
                     self._action_finie(t, pose)
@@ -479,7 +880,6 @@ class Partie:
                 self._envoyer(self.plan["P"], TOL_ACTION)
             elif self.phase == "approche":
                 self.phase, self.t_action = "action", t + TEMPS_ACTION_S
-                a = self._action()
                 if a.type == "prendre":
                     self.monde.prendre(a.emplacement, self.plan["ids"], pose)
                     self.exclusions = set()
@@ -500,44 +900,28 @@ class Partie:
             self._envoyer(self.plan["Q"], TOL_ARRIVEE)
 
     def _action_finie(self, t, pose):
-        a = self._action()
-        if a is not None and a.type == "retour":
-            self._finir(t, pose, "de retour dans la salle du trône")
-            return
+        a = self.a
         if self.mode == "clic":
             self._fin_clic("arrivé")
             return
-        self.i_action += 1
-        self.plan, self.cible, self.phase = None, None, "calcul"
-
-    def _abandonner(self, t, raison):
-        self.note(f"abandon : {raison}", t)
-        if self.mode == "clic":
-            self._fin_clic(raison)
+        # Rentré : c'est fini s'il reste peu de temps ou plus rien à faire ; sinon il attend là une occasion.
+        if a is not None and a.type == "retour" and (
+                self.reste(t) <= 12.0 or (not self.monde.portees() and (not self.duree_match or not any(
+                    c["gain"] > c["perte"] for c in self._choix(t, pose, self.monde.copie()))))):
+            self._finir(t, pose, "de retour dans la salle du trône")
             return
-        self.i_action += 1
-        self.plan, self.cible, self.phase, self.t_bloque = None, None, "calcul", None
-
-    def _attendre(self, t, raison):
-        if self.t_bloque is None:
-            self.t_bloque = t
-            self.note(raison, t)
-        if t - self.t_bloque > ABANDON_S:
-            self._abandonner(t, f"bloqué depuis {ABANDON_S:.0f} s")
-            return
-        self.statut = raison
-        self.phase, self.t_action = "attente", t + REESSAI_S
+        if self.nominal and self.nominal[0] is a:
+            self.nominal.pop(0)
+        self.plan, self.cible, self.a, self.phase = None, None, None, "calcul"
 
     def _fin_clic(self, raison):
-        self.cond.arreter_match() if raison != "arrivé" else None
+        if raison != "arrivé":
+            self.cond.arreter_match()
         self.statut = f"clic : {raison}"
         self.etat = self.etat_avant_clic or "pret"
         self.mode = "match" if self.etat in ("pause", "finie") and self.t0 is not None else None
         self.phase = "calcul" if self.etat == "pause" else None
-        self.actions_clic = None
-        if self.mode == "match":
-            self.actions = strategie(self.monde.couleur, self.actions_modele)
-        self.cible, self.plan, self.waypoints, self.exclusions = None, None, [], set()
+        self.cible, self.plan, self.waypoints, self.exclusions, self.a = None, None, [], set(), None
 
     def _finir(self, t, pose, raison):
         self.cond.arreter_match()
@@ -546,21 +930,6 @@ class Partie:
         self.score_final = self.monde.score(pose)
         self.statut = f"partie finie ({raison}) : {self.score_final['total']} points"
         self.note(self.statut, t)
-
-    def _temps_retour(self, pose):
-        """Temps estimé pour rentrer (10 points) : la moitié de la vitesse max
-        en moyenne, plus 5 s (demi-tour, accélérations, calcul)."""
-        x0, y0, x1, y1 = T.salle_du_trone(self.monde.couleur)
-        d = math.hypot((x0 + x1) / 2 - pose[0], (y0 + y1) / 2 - pose[1])
-        v = self.cond.vitesse_max() if hasattr(self.cond, "vitesse_max") else 400.0
-        return d / max(50.0, 0.5 * v) + 5.0
-
-    def _forcer_retour(self, t):
-        self.retour_force = True
-        self.cond.arreter_match()
-        self.actions = self.actions[:self.i_action] + [Action("retour", titre="Retour dans la salle du trône")]
-        self.plan, self.cible, self.phase = None, None, "calcul"
-        self.note("plus beaucoup de temps : retour dans la salle du trône", t)
 
     def _chemin_bloque(self, pose):
         """Vrai si l'adversaire s'est mis sur ce qui reste du chemin."""
@@ -603,7 +972,7 @@ class Partie:
             # Le retour dans la salle du trône ne compte qu'à la fin.
             score = self.score_final or self.monde.score(None)
             ecoule = None if self.t0 is None else ((self.t_fin or t) - self.t0)
-            a = self._action() if self.etat == "en_cours" else None
+            a = self.a if self.etat == "en_cours" else None
             chemin = []
             if self.etat == "en_cours" and pose is not None:
                 chemin = [list(pose[:2])] + ([list(self.cible[1][:2])] if self.cible else []) + \
@@ -611,8 +980,7 @@ class Partie:
             m.update({
                 "etat": self.etat, "mode": self.mode, "phase": self.phase, "statut": self.statut,
                 "action": None if a is None else a.titre,
-                "numero_action": self.i_action + 1 if self.mode == "match" else None,
-                "nombre_actions": len(self.actions) if self.mode == "match" else None,
+                "plan_prevu": not self.devie,
                 "temps_s": ecoule, "duree_match_s": self.duree_match,
                 "score": score, "chemin": chemin,
                 "cible_action": None if not self.plan or "P" not in self.plan else list(self.plan["P"]),

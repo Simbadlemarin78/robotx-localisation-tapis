@@ -83,6 +83,10 @@ class Monde {
     for (const [nom, [x, y, cap]] of Object.entries(CARRIERES)) for (let n = 0; n < 3; n++)
       this.pierres.push({ id: this.pierres.length, x, y, cap, niveau: n, debout: false, etat: 'carriere', carriere: nom, empl: null, rel: null });
   }
+  signature() {
+    return this.couleur + this.pierres.map(p => p.etat === 'portee' ? `p${p.empl}${p.debout ? 1 : 0}${Math.round(p.rel[1])}`
+      : p.etat === 'ailleurs' ? 'a' : `${p.etat[0]}${Math.round(p.x)},${Math.round(p.y)},${Math.round(p.cap)},${p.debout ? 1 : 0}`).join(';');
+  }
   copie() { const m = Object.create(Monde.prototype); Object.assign(m, this); m.pierres = this.pierres.map(p => ({ ...p })); return m; }
   carriere(nom) { return this.pierres.filter(p => p.carriere === nom && p.etat === 'carriere').sort((a, b) => a.niveau - b.niveau); }
   portees(e) { return this.pierres.filter(p => p.etat === 'portee' && (e === undefined || p.empl === e)); }
@@ -99,7 +103,7 @@ class Monde {
   obstacles(exclure = []) {
     const ex = new Set(exclure), g = new Map();
     for (const p of this.pierres) {
-      if (p.etat === 'portee' || ex.has(p.id)) continue;
+      if (p.etat === 'portee' || p.etat === 'ailleurs' || ex.has(p.id)) continue;
       const r = rectPierre(p), k = cle(r);
       if (!g.has(k)) g.set(k, { r, ids: [] });
       g.get(k).ids.push(p.id);
@@ -150,7 +154,7 @@ class Monde {
       if (dansBoite(c, x0, y0, x1, y1)) retour = 10;
       else if (chevauchent(c, rect((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0), 0)) retour = 5;
     }
-    return { total: pts + retour, construction: pts, retour, zones: detail };
+    return { total: pts + retour, construction: pts, retour, zones: detail, occupees: new Set(Object.keys(zones)) };
   }
 }
 
@@ -207,10 +211,11 @@ class Planificateur {
   }
   cartes(marge, exclure, margeAdv) {
     const obs = this.monde.obstacles(exclure).map(o => o.r), kp = this.parts.map(cle).join(';');
-    const prendre = (type, k, faire) => {
-      const e = this.cache.get(type);
-      if (e && e.k === k) return e.v;
-      const v = faire(); this.cache.set(type, { k, v }); return v;
+    const prendre = (type, k, faire) => {             // les 6 dernières cartes de chaque sorte
+      let l = this.cache.get(type); if (!l) this.cache.set(type, l = []);
+      const e = l.find(x => x.k === k);
+      if (e) return e.v;
+      const v = faire(); l.unshift({ k, v }); l.length = Math.min(l.length, 6); return v;
     };
     const kf = kp + '#' + obs.map(cle).sort().join(';') + '#' + marge;
     const fixe = prendre('fixe', kf, () => this.colorier(obs.map(r => gonfle(r, marge + 0.75 * RES)), true));
@@ -280,7 +285,8 @@ class Planificateur {
   }
   /* Zones d'espace libre reliées entre elles (0 = occupé). */
   zones(v) {
-    if (this.zonesDe && this.zonesDe.v === v) return this.zonesDe.z;
+    if (!this.zonesDe) this.zonesDe = new WeakMap();
+    if (this.zonesDe.has(v)) return this.zonesDe.get(v);
     const z = new Int32Array(N3), pile = new Int32Array(N3); let n = 0;
     for (let s0 = 0; s0 < N3; s0++) {
       if (!v[s0] || z[s0]) continue;
@@ -292,7 +298,7 @@ class Planificateur {
         voir(k ? s - NXY : s + N3 - NXY); voir(k < NK - 1 ? s + NXY : s - N3 + NXY);
       }
     }
-    this.zonesDe = { v, z };
+    this.zonesDe.set(v, z);
     return z;
   }
   distances(v, buts) {
@@ -447,8 +453,18 @@ function strategie(couleur) {
       e = cote(e); pierre = cote(pierre);
       if (type === 'prendre' && cible.startsWith('bord_')) { const k = cible.lastIndexOf('_'); cible = cible.slice(0, k + 1) + (TX - Number(cible.slice(k + 1))); }
     }
-    return { type, e, cible, pierre, titre, reports: 0 };
+    return { type, e, cible, pierre, titre };
   });
+}
+const COTES = ['gauche_avant', 'droite_avant', 'gauche_arriere', 'droite_arriere'];
+const NOM_EMPL = { avant: 'came', gauche_avant: 'pile avant gauche', droite_avant: 'pile avant droite', gauche_arriere: 'pile arrière gauche', droite_arriere: 'pile arrière droite' };
+/* Endroits de la cour où tourner la came (une pile qui bascule ne doit pas sortir du château). */
+const lieuxBascule = c => [[420, 1175], [420, 825], [420, 1000], [600, 1000]].map(([x, y]) => [c === 'jaune' ? x : TX - x, y, c === 'jaune' ? 180 : 0]);
+function dansCour(c, pose) { const [x, y] = versTable(pose, EMPL.avant.x, EMPL.avant.y), u = c === 'jaune' ? x : TX - x; return u < 850 && y > 500 && y < 1500; }
+/* Zones de mur et de tour où rien n'est encore posé. */
+function zonesLibres(m) {
+  const occ = m.score(null).occupees;
+  return { murs: Object.keys(murs(m.couleur)).filter(z => !occ.has(z)), tours: Object.keys(tours(m.couleur)).filter(z => !occ.has(z)) };
 }
 function posePour(cx, cy, cap, dx, dy) { cap = mod(cap, 360); const [x, y] = versTable([0, 0, cap], dx, dy); return [cx - x, cy - y, cap]; }
 function pierreCame(portees, cote) { const s = { droite: -1, centre: 0, gauche: 1 }[cote]; return portees.find(p => p.debout && Math.round(p.rel[1] / PW) === s) || null; }
@@ -468,22 +484,27 @@ function posesAction(m, a) {
     const [x, y] = tours(m.couleur)[a.cible];
     return [0, 1, 2, 3, 4, 5, 6, 7].map(k => [posePour(x, y, k * 45, dx, dy), ids]);
   }
+  if (a.type === 'basculer') return lieuxBascule(m.couleur).map(p => [p, []]);
   const [x0, y0, x1, y1] = salle(m.couleur);
   return [0, 1, 2, 3, 4, 5, 6, 7].map(k => [[(x0 + x1) / 2, (y0 + y1) / 2, k * 45], []]);
 }
 
 /* ------------------------------------------------ déroulement (jeu/partie.py) */
 const TOL_PASSAGE = [15, 3], TOL_ARRIVEE = [8, 2], TOL_ACTION = [5, 2];
+const RETOUR = { type: 'retour', e: null, cible: null, pierre: null, titre: 'Retour dans la salle du trône' };
+const MARGE_POSE = 8;                                 // mm
+const T_GESTE = 5, T_POSE = 9;                        // s : approche + prendre ou poser + recul ; une pose trajet compris
 class Partie {
   constructor(cond, couleur, duree = 100) {
     this.cond = cond; this.monde = new Monde(couleur); this.planif = new Planificateur(); this.duree = duree;
-    Object.assign(this, { etat: 'pret', actions: strategie(couleur), i: 0, phase: null, plan: null, way: [], cible: null, excl: [], t0: 0,
-      tAction: 0, tBloque: null, retourForce: false, evenements: [], statut: 'prêt', garde: null, scoreFinal: null, echec: null,
-      bloquees: new Map(), margePlan: null, tGarde: null, calculMs: 0, calculMax: 0 });
+    Object.assign(this, { etat: 'pret', nominal: strategie(couleur).filter(a => a.type !== 'retour'), a: null, devie: false, dejaDevie: false, phase: null, plan: null, way: [], cible: null, excl: [], t0: 0,
+      memo: new Map(), advRef: null, advFixe: false, tVerif: -9, tAction: 0, tRetour: -9, tChemin: -9, detour: 0, tRien: null, attente: false, evenements: [], statut: 'prêt', garde: null, scoreFinal: null, echec: null,
+      margePlan: null, tGarde: null, calculMs: 0, calculMax: 0 });
   }
   note(x, t) { this.evenements.push([Math.round((t - this.t0) * 100) / 100, x]); }
   demarrer(t) { this.etat = 'en_cours'; this.phase = 'calcul'; this.t0 = t; this.note('début de la partie', t); }
-  action() { return this.actions[this.i] || null; }
+  action() { return this.a; }
+  reste(t) { return this.duree - (t - this.t0); }
   autorise(pose, [vx, vy, w], t) {
     if (this.etat === 'en_cours' && t - this.t0 >= this.duree) return [false, 'fin du match'];
     const v = hyp(vx, vy); if (v < 1 && Math.abs(w) < 0.01) return [true, null];
@@ -504,56 +525,276 @@ class Partie {
     const pose = this.cond.pose;
     this.monde.suivre(pose);
     if (this.etat !== 'en_cours') return;
-    if (t - this.t0 >= this.duree) return this.finir(t, pose, `fin des ${this.duree} s`);
-    if (!this.retourForce && t - this.t0 >= this.duree - this.tempsRetour(pose)) {
-      this.retourForce = true; this.cond.arreter();
-      this.actions = [...this.actions.slice(0, this.i), { type: 'retour', titre: 'Retour dans la salle du trône', reports: 0 }];
-      this.plan = null; this.cible = null; this.phase = 'calcul';
-      this.note('plus beaucoup de temps : retour dans la salle du trône', t);
+    if (this.reste(t) <= 0) return this.finir(t, pose, `fin des ${this.duree} s`);
+    const adv = this.monde.adversaire, r = this.advRef;
+    if (!adv) { this.advRef = null; this.advFixe = false; }
+    else {
+      if (!r || hyp(adv.cx - r.x, adv.cy - r.y) > 40 || Math.abs(ecartCap(adv.cap, r.cap)) > 8) this.advRef = { x: adv.cx, y: adv.cy, cap: adv.cap, t };
+      this.advFixe = t - this.advRef.t >= 2;
     }
-    if (this.phase === 'calcul') { const a = performance.now(); this.preparer(t, pose); const d = performance.now() - a; this.calculMs = d; this.calculMax = Math.max(this.calculMax, d); }
+    // Il faut rentrer : on interrompt un trajet ou un recul, jamais une prise ou une pose en cours.
+    if ((this.phase === 'trajet' || this.phase === 'recul') && this.a.type !== 'retour' && this.reste(t) <= this.tempsRetour(pose, t) && t - this.tRetour > 1) {
+      if (this.phase === 'recul' && this.nominal[0] === this.a) this.nominal.shift();     // le geste est fait : seul le recul est écourté
+      this.phase = 'calcul';
+    }
+    if (this.phase === 'calcul') { const a = performance.now(); this.decider(t, pose); const d = performance.now() - a; this.calculMs = d; this.calculMax = Math.max(this.calculMax, d); }
     else if (['trajet', 'approche', 'recul'].includes(this.phase)) this.suivre(t, pose);
     else if (this.phase === 'action' && t >= this.tAction) {
       if (this.plan && this.plan.type === 'basculer') this.finie(t, pose);
       else { this.phase = 'recul'; this.envoyer(this.plan.Q, TOL_ARRIVEE); }
     } else if (this.phase === 'attente' && t >= this.tAction) this.phase = 'calcul';
   }
-  tempsRetour(p) { const [x0, y0, x1, y1] = salle(this.monde.couleur); return hyp((x0 + x1) / 2 - p[0], (y0 + y1) / 2 - p[1]) / Math.max(50, 0.5 * this.cond.v) + 5; }
-  preparer(t, pose) {
-    const a = this.action();
-    if (!a) return this.finir(t, pose, 'stratégie terminée');
-    if (a.type === 'basculer') {
-      if (!this.monde.peutBasculer()) return this.reporter(t, a, 'quart de tour impossible : une pile avant de côté est encore là');
-      this.monde.basculer(a.e); this.statut = a.titre; this.note(a.titre, t);
-      this.phase = 'action'; this.tAction = t + 1; this.plan = { type: 'basculer' }; return;
+/* Temps qu'il faut pour rentrer dans la salle du trône. Dans les 30 dernières secondes,
+     le vrai chemin est recalculé toutes les 3 s (un détour peut être long) ; sinon, la ligne droite. */
+  tempsRetour(p, t) {
+    const m = this.monde, [x0, y0, x1, y1] = salle(m.couleur), v = Math.max(50, 0.5 * this.cond.v);
+    const droit = hyp((x0 + x1) / 2 - p[0], (y0 + y1) / 2 - p[1]) / v + 5;
+    if (this.reste(t) < 30 && t - this.tChemin >= 3) {
+      this.tChemin = t;
+      const buts = this.poses(m, RETOUR).map(o => o.Q);
+      const r = buts.length ? this.planif.planifier(m, p, buts, { margeAdv: m.adversaire ? m.marges.arret_adversaire + 2 : null }) : null;
+      if (r) {
+        let d = 3;
+        for (let i = 1; i < r.chemin.length; i++) { const a = r.chemin[i - 1], b = r.chemin[i]; d += hyp(b[0] - a[0], b[1] - a[1]) / v + Math.abs(rad(ecartCap(b[2], a[2]))) + 0.5; }
+        this.detour = Math.max(0, d - droit);
+      }
     }
-    const m = this.monde, adv = m.adversaire, ma = m.marges;
-    const sig = [this.actions.indexOf(a), a.titre, adv ? cle(adv) : '', arrondi(pose[0] / 20), arrondi(pose[1] / 20), arrondi(pose[2] / 5)].join('/');
-    if (this.echec && this.echec[0] === sig && t < this.echec[1]) { this.phase = 'attente'; this.tAction = t + 0.5; return; }
-    const cands = posesAction(m, a).map(([P, ids]) => [hyp(pose[0] - P[0], pose[1] - P[1]) + Math.abs(rad(ecartCap(P[2], pose[2]))) * 200, P, ids]);
-    if (!cands.length) return this.reporter(t, a, a.titre + " : rien à prendre ou à poser pour l'instant");
-    this.planif.lire(m);
-    const ok = [];
-    for (const [, P, ids] of cands.sort((x, y) => x[0] - y[0])) {
-      const ex = a.type === 'prendre' ? ids : [];
-      if (m.collisions(P, 0, ex, null).length) continue;
-      const Q = this.approche(m, a, P, ex);
-      if (Q) ok.push({ P, Q, ids });
-    }
-    if (!ok.length) return this.abandonner(t, a.titre + ' : impossible, la place est prise');
-    let marge = ma.adversaire;
-    if (adv) marge = Math.min(marge, Math.max(ma.arret_adversaire, Math.min(...m.empreinte(pose).map(r => distanceRects(r, adv))) - 10));
-    const buts = ok.map(o => o.Q), r = this.planif.planifier(m, pose, buts, { margeAdv: marge }), meth = this.planif.info.methode;
-    if (!r) {
-      if (adv && this.planif.planifier(m, pose, buts)) { this.echec = [sig, t + 5]; return this.bloque(t, a); }
-      return this.abandonner(t, `${a.titre} : aucun chemin possible (${meth})`);
-    }
-    const o = ok[r.indice];
-    this.tBloque = null; this.echec = null; this.margePlan = marge; this.bloquees.delete(a);
-    this.plan = { ...o, type: a.type, chemin: r.chemin }; this.way = r.chemin.slice(1);
-    this.phase = 'trajet'; this.statut = a.titre; this.note(`${a.titre} (${meth}, ${Math.round(longueur(r.chemin))} mm)`, t);
-    this.suivant();
+    return droit + this.detour;
   }
+  chezSoi(pose) { const [x0, y0, x1, y1] = salle(this.monde.couleur); return dansBoite(place(this.monde.corps, pose), x0, y0, x1, y1); }
+  /* ---------------- quelle action faire maintenant ? */
+  decider(t, pose) {
+    const m = this.monde, adv = m.adversaire;
+    this.planif.lire(m);
+    const sig = [adv ? cle(adv) : '', m.pierres.map(p => p.etat[2]).join(''), arrondi(pose[0] / 20), arrondi(pose[1] / 20), arrondi(pose[2] / 5)].join('/');
+    if (this.echec && this.echec[0] === sig && t < this.echec[1]) { this.phase = 'attente'; this.tAction = t + 0.5; return; }
+    if (this.cible && this.cond.etat(this.cible.n) === 'en_route') this.cond.arreter();
+    this.cible = null;
+    const chezSoi = this.chezSoi(pose);
+    if (adv && this.degager(t, pose)) return;
+    if (this.reste(t) <= this.tempsRetour(pose, t)) {       // il est temps de rentrer (10 points)
+      if (chezSoi && this.reste(t) <= 12) return this.finir(t, pose, 'de retour dans la salle du trône');
+      if (!chezSoi && t - this.tRetour > 1) { this.tRetour = t; if (this.essayer(t, pose, RETOUR)) return; }
+    }
+    // Le plan prévu d'abord, sauf s'il fait perdre des points (une pile posée peut condamner
+    // une zone) ; sinon la meilleure autre action. Celles qui coûtent : après 8 s sans rien d'autre.
+    let a;
+    while ((a = this.nominal[0]) && !this.faisable(a)) this.nominal.shift();
+    const tous = this.choix(t, pose), l = tous.filter(c => c.gain > c.perte).slice(0, 12), patient = this.tRien !== null && t - this.tRien > 8;
+    const meme = c => a && c.a.type === a.type && c.a.e === a.e && c.a.cible === a.cible && c.a.pierre === a.pierre;
+    // Tant que le robot n'a jamais quitté le plan prévu, son ordre est le bon : inutile de le vérifier.
+    const verifier = a && a.type === 'poser' && this.dejaDevie, nom = verifier ? tous.find(meme) : null;
+    const temps = !a || a.type !== 'prendre' || this.reste(t) > T_GESTE + T_POSE * (m.portees().length / 3 + 1);
+    const prevu = sansPerte => a && temps && (!verifier || (nom && (sansPerte ? nom.perte === 0 : nom.gain > nom.perte))) && this.essayer(t, pose, a);
+    if (prevu(true)) { this.tRien = null; this.devie = false; return; }
+    for (const c of l) if (c.perte === 0 && this.essayer(t, pose, c.a)) {
+      if (a && !this.devie) this.note(`« ${a.titre} » ne passe pas maintenant : je fais autre chose`, t);
+      this.tRien = null; this.devie = true; this.dejaDevie = true; return;
+    }
+    if (patient) {
+      if (prevu(false)) { this.tRien = null; this.devie = false; return; }
+      for (const c of l) if (c.perte > 0 && this.essayer(t, pose, c.a)) { this.tRien = null; this.devie = true; this.dejaDevie = true; return; }
+    }
+    if (!a && !m.portees().length && (!tous.length || !this.duree)) {    // plus rien à faire : rentrer et finir
+      if (chezSoi) return this.finir(t, pose, 'de retour dans la salle du trône');
+      if (this.essayer(t, pose, RETOUR)) return;
+    }
+    // Rien n'est possible pour l'instant : attendre 4 s sur place, puis aller attendre à la maison.
+    if (this.tRien === null) this.tRien = t;
+    if (!chezSoi && t - this.tRien > 4 && t - this.tRetour > 1) { this.tRetour = t; if (this.essayer(t, pose, { ...RETOUR, titre: "Rien de possible : j'attends dans la salle du trône" })) return; }
+    if (!this.attente) { this.attente = true; this.note("aucune action possible : j'attends que l'adversaire bouge", t); }
+    this.statut = "Aucune action possible : j'attends que l'adversaire bouge";
+    this.echec = [sig, t + 5]; this.phase = 'attente'; this.tAction = t + 0.5;
+  }
+/* L'adversaire est à moins de 5 cm : reculer de 16 cm dans la direction qui s'en éloigne
+     le mieux sans rien toucher. Sans cela, aucun chemin ne peut partir d'ici. */
+  degager(t, pose) {
+    const m = this.monde, adv = m.adversaire, ecart = q => Math.min(...m.empreinte(q).map(r => distanceRects(r, adv)));
+    const d = ecart(pose);
+    if (d >= m.marges.arret_adversaire) return false;
+    const base = deg(Math.atan2(pose[1] - adv.cy, pose[0] - adv.cx));
+    this.planif.lire(m);
+    for (const da of [0, 30, -30, 60, -60, 90, -90]) {
+      const q = [pose[0] + 160 * Math.cos(rad(base + da)), pose[1] + 160 * Math.sin(rad(base + da)), pose[2]];
+      if (q[0] < BORD || q[0] > TX - BORD || q[1] < BORD || q[1] > TY - BORD || ecart(q) < d + 30) continue;
+      if (!this.planif.troncon(pose, q, 0, [], null, null)) continue;
+      this.lancer(t, { type: 'degager', e: null, cible: null, pierre: null, titre: "Je m'écarte de l'adversaire" });
+      this.plan = { P: q, Q: q, ids: [], type: 'degager', chemin: [pose, q] }; this.way = [q]; this.margePlan = null;
+      this.phase = 'trajet'; this.note("l'adversaire est collé à moi : je m'écarte", t); this.suivant(); return true;
+    }
+    return false;
+  }
+  /* Actions possibles, la plus rentable d'abord : points gagnés par seconde, moins les
+     points qu'elle ferait perdre (une pile posée peut fermer l'accès à une autre zone). */
+  choix(t, pose) {
+    const m = this.monde, reste = this.reste(t), zl = zonesLibres(m), out = [], v = 0.55 * this.cond.v;
+    const trajet = l => Math.min(...l.map(o => hyp(o.P[0] - pose[0], o.P[1] - pose[1]) / v + Math.abs(rad(ecartCap(o.P[2], pose[2])))));
+    const plafond = x => 8 * Math.max(0, Math.floor(x / T_POSE)), avant = this.potentiel(m);
+    const poser = (a, points) => {
+      const l = this.poses(m, a); if (!l.length) return;
+      const T = trajet(l) + T_GESTE; if (T > reste + 2) return;
+      const m2 = m.copie(); m2.poser(a.e, l[0].P, l[0].ids); m2.suivre(pose);
+      // Après cette pose : si plus rien de ce qui reste à bord ne peut être posé, c'est une impasse.
+      const apres = this.impasse(m2) ? 0 : this.potentiel(m2);
+      const perte = Math.max(0, Math.min(avant, plafond(reste)) - points - Math.min(apres, plafond(reste - T)));
+      out.push({ a, gain: points, perte, taux: (points - perte) / T });
+    };
+    for (const e of ['avant', ...COTES]) {
+      const l = m.portees(e); if (!l.length) continue;
+      if (!l[0].debout) for (const z of zl.murs) poser({ type: 'poser', e, cible: z, pierre: null, titre: `Mur ${z} (${NOM_EMPL[e]})` }, l.length + 5);
+      else for (const c of ['gauche', 'centre', 'droite']) if (pierreCame(l, c)) for (const z of zl.tours) poser({ type: 'poser', e, cible: z, pierre: c, titre: `Tour ${z}` }, 6);
+    }
+    const came = m.portees('avant'), couchee = came.length > 0 && !came[0].debout, piles = COTES.filter(e => !m.vide(e)).length;
+    const debout = came.filter(p => p.debout).length, tPoses = T_POSE * (piles + (couchee ? 3 : debout));
+    if (couchee && m.peutBasculer() && zl.tours.length) {
+      const a = { type: 'basculer', e: 'avant', cible: null, pierre: null, titre: 'Quart de tour de la came' }, l = this.poses(m, a);
+      const T = (dansCour(m.couleur, pose) ? 0 : l.length ? trajet(l) : 1e9) + 1;
+      if (T + T_POSE < reste) out.push({ a, gain: 6, perte: 0, taux: 6 / (T + T_GESTE) });
+    }
+    const M = murs(m.couleur), Tt = tours(m.couleur), loin = (c, l) => Math.min(...l.map(([x, y]) => hyp(x - CARRIERES[c][0], y - CARRIERES[c][1]))) / v;
+    const prendre = (e, gain, tApres, lieux) => {
+      for (const c of Object.keys(CARRIERES)) {
+        const a = { type: 'prendre', e, cible: c, pierre: null, titre: `Prendre ${c.replace(/_/g, ' ')} (${NOM_EMPL[e]})` }, l = this.poses(m, a);
+        if (!l.length) continue;
+        const T = trajet(l) + T_GESTE + loin(c, lieux) + tApres;
+        if (T + tPoses < reste) out.push({ a, gain, perte: 0, taux: gain / T });
+      }
+    };
+    const mursLibres = zl.murs.filter(z => z !== 'P');
+    if (mursLibres.length > piles) for (const e of COTES) if (m.vide(e)) prendre(e, 8, T_GESTE, mursLibres.map(z => [M[z].cx, M[z].cy]));
+    const n = Math.min(3, zl.tours.length);
+    if (!came.length && n) prendre('avant', 6 * n, 1 + n * T_POSE, zl.tours.map(z => Tt[z]));
+    return out.sort((p, q) => q.taux - p.taux);
+  }
+  /* L'adversaire, garé (immobile depuis 2 s), empêche-t-il ce geste ? `parts` : la hitbox du robot. */
+  empeche(parts, o) {
+    const m = this.monde;
+    if (!this.advFixe || !m.adversaire) return false;
+    const adv = gonfle(m.adversaire, m.marges.arret_adversaire), n = Math.max(1, Math.ceil(hyp(o.P[0] - o.Q[0], o.P[1] - o.Q[1]) / 20));
+    for (let i = 0; i <= n; i++) { const q = interpoler(o.Q, o.P, i / n); if (parts.some(r => chevauchent(place(r, q), adv))) return true; }
+    return false;
+  }
+  /* Vrai si le robot porte encore quelque chose et ne peut rien en poser tout de suite, tel
+     qu'il est chargé (la came couchée compte si elle peut tourner). */
+  impasse(m) {
+    const zl = zonesLibres(m), parts = m.empreinteRobot(), came = m.portees('avant');
+    // 8 mm de jeu exigés ici : une pierre posée à 5 mm près ne doit pas suffire à tout bloquer.
+    const tout = a => this.poses(m, a).some(o => !this.empeche(parts, o) && !m.collisions(o.P, MARGE_POSE, [], null).length);
+    let charge = false;
+    for (const e of COTES) if (!m.vide(e)) { charge = true; if (zl.murs.some(z => tout({ type: 'poser', e, cible: z, pierre: null }))) return false; }
+    if (came.length) {
+      charge = true;
+      if (!came[0].debout) { if (m.peutBasculer() || zl.murs.some(z => tout({ type: 'poser', e: 'avant', cible: z, pierre: null }))) return false; }
+      else for (const c of ['gauche', 'centre', 'droite']) if (pierreCame(came, c) && zl.tours.some(z => tout({ type: 'poser', e: 'avant', cible: z, pierre: c }))) return false;
+    }
+    return charge;
+  }
+  /* Points que le robot peut encore marquer avec ce qu'il porte, une seule chose par zone :
+     chaque pile de côté dans une zone de mur (pas la porte, réservée à la fin), chaque pierre
+     de la came sur une tour, à condition que les piles avant puissent partir (sinon la came
+     ne peut pas tourner). Chaque chose est regardée seule : c'est un maximum. */
+  potentiel(m) {
+    const zl = zonesLibres(m), piles = [], devant = [], pierres = [];
+    const ok = (seul, a) => { const parts = seul.empreinteRobot(); return this.poses(seul, a).some(o => !this.empeche(parts, o)); };
+    for (const e of COTES) {
+      if (m.vide(e)) continue;
+      const seul = this.seul(m, e), z = zl.murs.filter(z => z !== 'P' && ok(seul, { type: 'poser', e, cible: z, pierre: null }));
+      piles.push(z); if (e.endsWith('avant')) devant.push(z);
+    }
+    if (m.portees('avant').length && couplage(devant) === devant.length) {
+      const seul = this.seul(m, 'avant');
+      for (const c of ['gauche', 'centre', 'droite']) if (pierreCame(seul.portees('avant'), c)) pierres.push(zl.tours.filter(z => ok(seul, { type: 'poser', e: 'avant', cible: z, pierre: c })));
+    }
+    return 8 * couplage(piles) + 6 * couplage(pierres);
+  }
+  /* Le même monde où le robot ne porterait que cet emplacement (came : pierres debout). */
+  seul(m, e) {
+    const s = m.copie(); for (const p of s.pierres) if (p.etat === 'portee' && p.empl !== e) p.etat = 'ailleurs';
+    if (e === 'avant' && !s.portees(e)[0].debout) s.basculer(e);
+    return s;
+  }
+  /* Poses possibles pour cette action dans ce monde, sans compter l'adversaire : {P, Q, ids}.
+     Ne dépend pas de l'endroit où est le robot : gardé en mémoire. */
+  poses(m, a) {
+    const k = m.signature() + '|' + [a.type, a.e, a.cible, a.pierre].join();
+    let l = this.memo.get(k);
+    if (!l) {
+      l = [];
+      for (const [P, ids] of posesAction(m, a)) { const Q = this.valable(m, a, P, ids); if (Q) l.push({ P, Q, ids }); }
+      if (this.memo.size > 5000) this.memo.clear();
+      this.memo.set(k, l);
+    }
+    return l;
+  }
+  /* Cette pose est-elle possible (sans compter l'adversaire) ? Renvoie son point d'approche. */
+  valable(m, a, P, ids) {
+    if (P[0] < BORD || P[0] > TX - BORD || P[1] < BORD || P[1] > TY - BORD) return null;
+    // La zone de la porte ferme le château : on n'y pose que de l'intérieur, pour pouvoir rentrer,
+    // et seulement en dernier : une fois la porte fermée, le robot ne sort plus avec une pile.
+    if (a.type === 'poser' && a.cible === 'P' && ((m.couleur === 'jaune' ? P[0] : TX - P[0]) > 850 || m.portees().length > ids.length)) return null;
+    const ex = a.type === 'prendre' ? ids : [];
+    this.planif.lire(m);
+    if (m.collisions(P, 0, ex, null).length) return null;
+    return this.approche(m, a, P, ex);
+  }
+  /* Cherche un chemin vers cette action et la lance. Faux si c'est impossible maintenant. */
+  essayer(t, pose, a) {
+    const m = this.monde, adv = m.adversaire, ma = m.marges;
+    if (a.type === 'basculer' && dansCour(m.couleur, pose)) {
+      m.basculer(a.e); this.lancer(t, a); this.note(a.titre, t);
+      this.phase = 'action'; this.tAction = t + 1; this.plan = { type: 'basculer' }; return true;
+    }
+    const ok = this.poses(m, a);
+    if (!ok.length) return false;
+    // Écart à l'adversaire : 70 mm si ça passe, sinon 52 mm (la garde freine à 50).
+    const ici = adv ? Math.min(...m.empreinte(pose).map(r => distanceRects(r, adv))) : 0;
+    for (const g of adv ? [ma.adversaire, ma.arret_adversaire + 2] : [null]) {
+      const marge = g === null ? null : Math.min(g, Math.max(ma.arret_adversaire, ici - 10));
+      this.planif.lire(m);
+      // Le geste lui-même (dernière ligne droite) ne doit pas frôler l'adversaire.
+      const bons = marge === null ? ok : ok.filter(o => this.planif.troncon(o.Q, o.P, 0, a.type === 'prendre' ? o.ids : [], ma.arret_adversaire, null));
+      const r = bons.length ? this.planif.planifier(m, pose, bons.map(o => o.Q), { margeAdv: marge }) : null;
+      if (!r) continue;
+      const methode = this.planif.info.methode;
+      if (a.type === 'prendre' && !this.pourraDeposer(a, bons[r.indice], this.nominal[0] !== a)) return false;
+      if (a.type === 'poser' && !this.pourraRentrer(a, bons[r.indice])) return false;
+      this.lancer(t, a); this.margePlan = marge;
+      this.plan = { ...bons[r.indice], type: a.type, chemin: r.chemin }; this.way = r.chemin.slice(1);
+      this.phase = 'trajet'; this.note(`${a.titre} (${methode}, ${Math.round(longueur(r.chemin))} mm)`, t);
+      this.suivant(); return true;
+    }
+    return false;
+  }
+/* Avant de prendre une pile : le robot, plus encombrant ensuite, pourra-t-il encore aller
+     poser quelque chose ? Pour une pile du plan prévu, seulement si l'adversaire est garé ;
+     toujours pour une pile que le robot choisit lui-même (château déjà fermé, par exemple). */
+  pourraDeposer(a, o, toujours = false) {
+    const m = this.monde, arret = m.marges.arret_adversaire;
+    if (!toujours && (!m.adversaire || !this.advFixe)) return true;
+    const m2 = m.copie(); m2.prendre(a.e, o.ids, o.P);
+    const zl = zonesLibres(m2), buts = [];
+    const ajouter = b => { for (const o of this.poses(m2, b)) { this.planif.lire(m2); if (this.planif.troncon(o.Q, o.P, 0, [], arret, null)) buts.push(o.Q); } };
+    for (const e of COTES) if (!m2.vide(e)) for (const z of zl.murs) ajouter({ type: 'poser', e, cible: z, pierre: null });
+    const came = m2.portees('avant');
+    if (came.length && !came[0].debout) {
+      if (m2.peutBasculer()) ajouter({ type: 'basculer', e: 'avant', cible: null, pierre: null });
+      for (const z of zl.murs) ajouter({ type: 'poser', e: 'avant', cible: z, pierre: null });
+    }
+    for (const c of ['gauche', 'centre', 'droite']) if (pierreCame(came, c)) for (const z of zl.tours) ajouter({ type: 'poser', e: 'avant', cible: z, pierre: c });
+    return buts.length > 0 && !!this.planif.planifier(m2, o.Q, buts, { margeAdv: m2.adversaire ? arret + 2 : null });
+  }
+/* Avant de poser : une fois cette pile posée, le robot pourra-t-il encore rentrer dans la
+     salle du trône ? (Seulement quand l'adversaire est garé à moins de 900 mm de notre porte :
+     c'est là qu'il peut nous enfermer dehors.) */
+  pourraRentrer(a, o) {
+    const m = this.monde, adv = m.adversaire, porte = murs(m.couleur).P;
+    if (!adv || !this.advFixe || hyp(adv.cx - porte.cx, adv.cy - porte.cy) > 900) return true;
+    const m2 = m.copie(); m2.poser(a.e, o.P, o.ids); m2.suivre(o.Q);
+    if (this.chezSoi(o.Q)) return true;
+    const buts = this.poses(m2, RETOUR).map(x => x.Q);
+    return buts.length > 0 && !!this.planif.planifier(m2, o.Q, buts, { margeAdv: m.marges.arret_adversaire + 2 });
+  }
+  lancer(t, a) { this.a = a; this.statut = a.titre; this.echec = null; this.attente = false; this.excl = []; this.tGarde = null; this.garde = null; }
   approche(m, a, P, ex) {
     if (a.type !== 'prendre' && a.type !== 'poser') return P;
     const [ux, uy] = EMPL[a.e].deg;
@@ -567,49 +808,26 @@ class Partie {
   faisable(a) {
     const m = this.monde;
     if (a.type === 'prendre') return m.carriere(a.cible).length > 0 && m.vide(a.e);
-    if (a.type === 'poser') { const l = m.portees(a.e); return a.pierre ? !!pierreCame(l, a.pierre) : l.length > 0 && !l.some(p => p.debout); }
+    if (a.type === 'poser') {
+      const l = m.portees(a.e), zl = zonesLibres(m);
+      if (![...zl.murs, ...zl.tours].includes(a.cible)) return false;
+      return a.pierre ? !!pierreCame(l, a.pierre) : l.length > 0 && !l.some(p => p.debout);
+    }
     if (a.type === 'basculer') return m.peutBasculer() && m.portees(a.e).some(p => !p.debout);
-    return false;
+    return true;
   }
-  bloque(t, a) {
-    const k = this.monde.adversaire ? cle(this.monde.adversaire) : null;
-    this.bloquees.set(a, k);
-    for (let j = this.i + 1; j < this.actions.length; j++) {
-      const b = this.actions[j], came = a.type === 'prendre' && a.e === 'avant' && b.type === 'prendre';
-      if (this.faisable(b) && a.reports < 3 && !came && this.bloquees.get(b) !== k) {
-        a.reports++; this.actions.splice(this.i, 1); this.actions.splice(j, 0, a);
-        this.note(`l'adversaire bloque « ${a.titre} » : je fais d'abord « ${b.titre} »`, t);
-        this.phase = 'calcul'; this.echec = null; return;
-      }
-    }
-    const raison = `${a.titre} : l'adversaire bloque le passage, j'attends qu'il bouge`;
-    if (this.tBloque === null) { this.tBloque = t; this.note(raison, t); }
-    if (t - this.tBloque > 30) return this.abandonner(t, 'bloqué depuis 30 s');
-    this.statut = raison; this.phase = 'attente'; this.tAction = t + 0.5;
-  }
-  reporter(t, a, raison) {
-    const dep = [];
-    for (let j = this.i + 1; j < this.actions.length; j++) {
-      const b = this.actions[j];
-      if (a.type === 'poser' && b.type === 'prendre' && b.e === a.e) dep.push(j);
-      if (a.type === 'poser' && a.pierre && b.type === 'basculer') dep.push(j);
-      if (a.type === 'basculer' && b.type === 'poser' && ['gauche_avant', 'droite_avant'].includes(b.e)) dep.push(j);
-    }
-    if (dep.length && a.reports < 6) {
-      a.reports++; const j = Math.max(...dep);
-      this.actions.splice(this.i, 1); this.actions.splice(j, 0, a);
-      this.note(`« ${a.titre} » attendra « ${this.actions[j - 1].titre} »`, t); this.phase = 'calcul'; return;
-    }
-    this.abandonner(t, raison);
-  }
-  abandonner(t, raison) { this.note('abandon : ' + raison, t); this.i++; this.plan = null; this.cible = null; this.phase = 'calcul'; this.tBloque = null; }
   envoyer(p, tol) { this.cible = { n: this.cond.aller(p, tol), p }; }
   suivant() { const p = this.way.shift(); this.envoyer(p, this.way.length ? TOL_PASSAGE : TOL_ARRIVEE); }
   suivre(t, pose) {
     if (!this.cible) { this.phase = 'calcul'; return; }
-    const e = this.cond.etat(this.cible.n), a = this.action();
-    if (this.phase === 'trajet' && this.cheminBloque(pose)) {
+    const e = this.cond.etat(this.cible.n), a = this.a;
+    if (this.phase === 'trajet' && a.type !== 'degager' && this.cheminBloque(pose)) {
       this.cond.arreter(); this.note("l'adversaire coupe mon chemin : je cherche un autre passage", t); this.phase = 'calcul'; return;
+    }
+    const adv = this.monde.adversaire;
+    if (this.phase === 'trajet' && a.type === 'prendre' && adv && this.advFixe && t - this.tVerif >= 1) {
+      this.tVerif = t;                             // l'adversaire s'est garé : prendre cette pile est-il toujours une bonne idée ?
+      if (!this.pourraDeposer(a, this.plan)) { this.note(`je renonce à « ${a.titre} » : je ne pourrais plus rien poser ensuite`, t); this.phase = 'calcul'; return; }
     }
     if (this.garde && e === 'en_route') {
       this.statut = `${a.titre} : évitement (${this.garde})`;
@@ -619,6 +837,7 @@ class Partie {
     if (e !== 'arrive') return;
     if (this.phase === 'trajet') {
       if (this.way.length) return this.suivant();
+      if (a.type === 'basculer') { this.monde.basculer(a.e); this.note(a.titre, t); this.phase = 'action'; this.tAction = t + 1; this.plan = { type: 'basculer' }; return; }
       if (this.plan.Q === this.plan.P) return this.finie(t, pose);
       this.phase = 'approche'; this.excl = this.plan.type === 'prendre' ? this.plan.ids : []; this.envoyer(this.plan.P, TOL_ACTION);
     } else if (this.phase === 'approche') {
@@ -631,8 +850,10 @@ class Partie {
   }
   finie(t, pose) {
     const a = this.action();
-    if (a && a.type === 'retour') return this.finir(t, pose, 'de retour dans la salle du trône');
-    this.i++; this.plan = null; this.cible = null; this.phase = 'calcul';
+    // Rentré : c'est fini s'il reste peu de temps ou plus rien à faire ; sinon il attend là une occasion.
+    if (a && a.type === 'retour' && (this.reste(t) <= 12 || (!this.monde.portees().length && (!this.duree || !this.choix(t, pose).some(c => c.gain > c.perte))))) return this.finir(t, pose, 'de retour dans la salle du trône');
+    if (this.nominal[0] === a) this.nominal.shift();
+    this.plan = null; this.cible = null; this.a = null; this.phase = 'calcul';
   }
   finir(t, pose, raison) {
     this.cond.arreter(); this.etat = 'finie'; this.phase = null; this.cible = null;
@@ -653,6 +874,13 @@ class Partie {
     }
     return false;
   }
+}
+
+/* Plus grand nombre de choses qu'on peut placer, une par zone. */
+function couplage(lignes) {
+  const pris = new Map();
+  const placer = (i, vus) => lignes[i].some(z => { if (vus.has(z)) return false; vus.add(z); if (!pris.has(z) || placer(pris.get(z), vus)) { pris.set(z, i); return true; } return false; });
+  return lignes.filter((_, i) => placer(i, new Set())).length;
 }
 
 /* ------------------------------------------------ robot (tapis/pilotage.py) */
@@ -809,6 +1037,6 @@ class Match {
     return m;
   }
 }
-const API = { Match, Partie, Planificateur, Monde, Conducteur, murs, tours, salle, depart, coins, place, rect, versRobot, CONFIG, TX, TY, N3, NX, NY, NK, hasard };
+const API = { zonesLibres, posesAction, pierreCame, Match, Partie, Planificateur, Monde, Conducteur, murs, tours, salle, depart, coins, place, rect, versRobot, CONFIG, TX, TY, N3, NX, NY, NK, hasard };
 if (typeof module !== 'undefined' && module.exports) module.exports = API; else racine.Moteur = API;
 })(typeof self !== 'undefined' ? self : this);

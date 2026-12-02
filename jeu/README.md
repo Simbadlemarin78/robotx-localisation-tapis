@@ -74,40 +74,67 @@ Pour chaque action, le programme :
 3. cherche un chemin vers celles qui restent, et prend le plus court trouvé ;
 4. finit en ligne droite sur 200 mm (moins si la place manque), prend ou pose, recule.
 
+## Quand le plan ne passe pas (corrigé le 02/12/2026)
+
+Avant, le robot suivait sa liste et attendait jusqu'à 30 s devant une action
+bloquée. Jean a joué 3 matchs contre lui au simulateur
+(`simulateur/retours/`) : 0, 22 et 24 points. Maintenant :
+
+| Règle | Pourquoi |
+|---|---|
+| Le plan prévu d'abord ; s'il ne passe pas, la meilleure autre action possible | ne plus attendre devant une action bloquée |
+| « Meilleure » = points gagnés par seconde, moins les points qu'elle ferait perdre | un mur posé trop tôt peut condamner la zone voisine |
+| Une action qui fait perdre des points n'est acceptée qu'après 8 s sans rien d'autre | l'adversaire ne fait peut-être que passer |
+| Avant de prendre une pile : vérifier qu'il pourra encore la poser | plus le robot est chargé, moins il passe |
+| Avant de poser : vérifier qu'il pourra encore rentrer | ne pas s'enfermer hors du château |
+| La zone de la porte (P) se pose en dernier, et de l'intérieur | elle ferme le château |
+| Un adversaire immobile depuis 2 s est un obstacle durable ; s'il bouge, un gêneur de passage | ne pas tout changer pour un adversaire qui traverse |
+| Rien de possible pendant 4 s : aller attendre dans la salle du trône | le retour vaut 10 points |
+| Adversaire collé à nous (moins de 5 cm) : s'écarter de 16 cm | sinon aucun chemin ne part de là |
+| Le retour se décide sur le vrai chemin, recalculé toutes les 3 s à la fin | un détour peut être long |
+
+Le code : `_decider`, `_choix`, `_potentiel` et `_impasse` dans [partie.py](partie.py).
+
 ## Face au robot adverse
 
 | Situation | Réaction |
 |---|---|
-| Il est sur la table | les chemins gardent 70 mm d'écart |
+| Il est sur la table | les chemins gardent 70 mm d'écart, ou 52 mm si ça ne passe pas |
 | Il coupe le chemin | le robot s'arrête et cherche un autre chemin |
-| Il bloque une action | le robot fait d'abord une autre action possible |
-| Rien d'autre n'est possible | il attend, puis abandonne l'action après 30 s |
-| Il est à moins de 50 mm | le robot freine |
+| Il bloque une action | le robot fait une autre action possible |
+| Rien n'est possible | il attend 4 s, puis rentre attendre dans la salle du trône |
+| Il est à moins de 50 mm | le robot freine, puis s'écarte |
 
-Essais avec un adversaire **immobile** (600 mm/s, 100 s, 5 cm) :
+Moyenne des points sur 100 matchs joués par le simulateur (600 mm/s, 100 s,
+erreur de position de 5 mm), avec les mêmes adversaires avant et après :
 
-| Adversaire en | y = 400 | y = 700 | y = 1000 | y = 1300 | y = 1600 |
-|---|---|---|---|---|---|
-| x = 900 (devant notre château) | 10 | 10 | 0 | 10 | 10 |
-| x = 1200 | 18 | 0 | 16 | 24 | 24 |
-| x = 1500 (milieu de table) | 10 | 10 | 42 | 30 | 30 |
-| x = 1800 ou 2100 | 60 | 60 | 60 | 60 | 60 |
+| Adversaire | Matchs | Avant | Après |
+|---|---|---|---|
+| Aucun | 6 | 60 | 60 |
+| Les 3 matchs de Jean | 3 | 15 | 35 |
+| Garé de notre côté de la table | 13 | 16 | 35 |
+| Vient nous gêner (va et vient devant notre château) | 40 | 21 | 35 |
+| Se déplace au hasard sur toute la table | 40 | 35 | 40 |
 
-**C'est le point faible** : un robot garé devant notre château suffit à nous
-bloquer, car le robot chargé mesure 660 x 560 mm.
+Pour refaire la mesure : `node simulateur/banc.cjs`.
+
+**Le point faible reste le même** : un robot garé devant notre porte nous
+coûte la moitié des points, car le robot chargé mesure 660 x 560 mm.
 
 ## Limites connues
 
-- **Calcul quand on est coincé** (corrigé le 02/12/2026). Avec l'adversaire en
-  (900, 700), le PC calcule 19 s au lieu de 395 s. Avant de chercher un chemin,
-  le programme regarde s'il en existe un. Pas encore mesuré sur le Pi.
-- **Adversaire qui bouge.** La garde regarde où il est, pas où il va. Dans 40
-  matchs avec un adversaire qui se déplace au hasard, il y a souvent des chocs.
-- **Si l'adversaire bouscule l'ordre**, le robot peut faire le quart de tour hors
-  du château, et les nouvelles positions peuvent en empêcher d'autres.
+- **Plus de chocs avec un adversaire qui bouge.** Le robot attend moins, donc
+  il croise plus souvent l'adversaire : dans les 80 matchs avec adversaire en
+  mouvement, 100 chocs « pendant que notre robot roulait », contre 55 avant.
+  La garde regarde où est l'adversaire, pas où il va.
+- **Adversaire garé dans notre porte** : le robot ne peut plus poser ce qu'il
+  porte (match 1 de Jean : 24 points).
+- **Calcul plus long quand le robot quitte son plan** : jusqu'à 1 s par
+  décision sur le PC (0,4 s au plus quand il suit son plan). Pas mesuré sur le Pi.
+- **Si l'adversaire bouscule l'ordre**, le robot peut tourner la came ailleurs
+  que prévu dans la cour, et poser un mur avec la pile de la came.
 - **Contact voulu** : pendant l'approche et le recul, la garde ignore la pile que
-  le robot prend ou vient de poser. Sur une partie normale, aucun recouvrement
-  n'a été trouvé même en comptant ces piles.
+  le robot prend ou vient de poser.
 - **Pierres virtuelles seulement** : le vrai robot ne touche rien. Sa taille dans
   le programme est celle du robot v2 (230 x 340 mm), pas celle du châssis
   plexiglas qui roule aujourd'hui.
