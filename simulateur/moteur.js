@@ -222,7 +222,7 @@ class Planificateur {
     const d = hyp(p1[0] - p0[0], p1[1] - p0[1]), n = Math.max(1, Math.ceil(d / 10), Math.ceil(Math.abs(ecartCap(p1[2], p0[2])) / 2));
     // Au départ d'un chemin (tol), le robot a le droit d'être plus près des pierres que la marge : il vient d'y
     // poser ou d'y prendre quelque chose. Mais s'il tourne sur place, ses coins balaient : 15 mm au moins.
-    const sur = tol && d < 1 ? Math.min(marge, MARGE_ROTATION) : null;
+    const sur = tol && d < 1 ? Math.max(tol[0], Math.min(marge, MARGE_ROTATION)) : null;
     for (let i = 0; i <= n; i++) {
       const pres = tol && i / n * d <= tol[2];
       if (!this.libre(interpoler(p0, p1, i / n), sur !== null ? sur : pres ? tol[0] : marge, exclure, pres ? tol[1] : margeAdv)) return false;
@@ -342,7 +342,11 @@ class Planificateur {
     const m = monde.marges, info = this.info = { noeuds: 0, methode: null };
     if (marge === null) marge = m.planification;
     dep = [dep[0], dep[1], mod(dep[2], 360)]; buts = buts.map(b => [b[0], b[1], mod(b[2], 360)]);
-    const tol = [0, margeAdv === null ? null : Math.min(margeAdv, m.arret_adversaire), 60];
+    // Au départ, le robot peut être plus près des pierres que la marge (il vient d'en poser une, ou sa
+    // position a sauté). Sur les 60 premiers mm, il garde l'écart qu'il a déjà (20, 10, 5 ou 0 mm) :
+    // il peut longer une pierre, pas s'en approcher davantage.
+    let t0 = 0; for (const x of [marge, 20, 10, 5]) if (x <= marge && this.libre(dep, x, exclure, null)) { t0 = x; break; }
+    const tol = [t0, margeAdv === null ? null : Math.min(margeAdv, m.arret_adversaire), 60];
     let best = null;
     buts.forEach((b, n) => this.directs(dep, b).forEach(c => {
       const k = this.cout(c);
@@ -591,6 +595,7 @@ function centrePorte(m, zo) {
   const d = Math.max(-15, Math.min(15, (bords[0] + bords[1]) / 2));
   return [zo.cx + d * ux, zo.cy + d * uy];
 }
+const unitaire = ([x, y]) => { const n = hyp(x, y); return n < 1e-6 ? null : [x / n, y / n]; };
 function posePour(cx, cy, cap, dx, dy) { cap = mod(cap, 360); const [x, y] = versTable([0, 0, cap], dx, dy); return [cx - x, cy - y, cap]; }
 function pierreCame(portees, cote) { const s = { droite: -1, centre: 0, gauche: 1 }[cote]; return portees.find(p => p.debout && Math.round(p.rel[1] / PW) === s) || null; }
 function posesAction(m, a) {
@@ -738,16 +743,24 @@ class Partie {
   depart(t, pose) {
     const c = this.cond, tr = this.trajet, debut = this.libreA;
     if (this.recul) {
-      // Juste après une pose : le recul part de la position mesurée maintenant, dans l'axe du robot
-      // (une ligne tirée vers un point calculé plus tôt serait de travers de quelques mm).
+      // Le recul part de la position mesurée maintenant, dans l'axe du robot (u), sur la longueur qui
+      // reste : une ligne tirée vers un point calculé plus tôt serait de travers de quelques mm, et la
+      // pierre encore à bord frotterait celle qui vient d'être posée juste à côté.
       let Q = this.recul.Q; const r = this.recul;
-      if (r.axe && hyp(pose[0] - r.ici[0], pose[1] - r.ici[1]) < 25) { const [qx, qy] = versTable(pose, r.axe[0], r.axe[1]); Q = [qx, qy, pose[2]]; }
+      if (r.u) { const [dx, dy] = versRobot(pose, Q[0], Q[1]), L = Math.max(0, dx * r.u[0] + dy * r.u[1]), [qx, qy] = versTable(pose, r.u[0] * L, r.u[1] * L); Q = [qx, qy, pose[2]]; }
       // Pile entière prise : rien ne reste derrière, le robot peut partir dans n'importe quelle direction.
-      return { pose: Q, prefixe: [pose, Q], recul: true, excl: r.excl, debut, direct: r.libre ? { pose, prefixe: [pose], excl: [], debut } : null };
+      return { pose: Q, prefixe: [pose, Q], recul: true, u: r.u, excl: r.excl, debut, direct: r.libre ? { pose, prefixe: [pose], excl: [], debut } : null };
     }
     if (this.cible && tr && c.etat(this.cible.n) === 'en_route') {
       const i = c.segment(), v = c.vitesse();
-      if (i < tr.nRecul) { const l = c.resteChemin(pose).slice(0, tr.nRecul - i + 1); return { pose: l[l.length - 1], prefixe: l, recul: true, excl: tr.exclR, debut }; }
+      if (i < tr.nRecul) {
+        // Le reste du recul se fait parallèle à son axe, depuis la position mesurée maintenant : une ligne
+        // tirée vers le point calculé plus tôt serait de travers de quelques mm, et la pierre encore à
+        // bord frotterait celle qui vient d'être posée juste à côté.
+        const l = c.resteChemin(pose).slice(0, tr.nRecul - i + 1), s = c.sv.S[i];
+        if (l.length === 2 && s && !s.rot) { const r = Math.max(0, s.L - ((pose[0] - s.p[0]) * s.ux + (pose[1] - s.p[1]) * s.uy)); l[1] = [pose[0] + r * s.ux, pose[1] + r * s.uy, pose[2]]; }
+        return { pose: l[l.length - 1], prefixe: l, recul: true, u: tr.uRecul, excl: tr.exclR, debut };
+      }
       if (v > 30 && !this.enApproche()) {
         const d = v * 0.25 + v * v / (2 * DYN.frein) + 20;
         if (this.bloqueA > d + 60) { const l = c.devant(pose, d, tr.approche ? tr.n - 1 : tr.n); return { pose: l[l.length - 1], prefixe: l, excl: [], debut }; }
@@ -820,7 +833,7 @@ class Partie {
     if (!immobile) {                               // finir le recul, ou s'arrêter au point prévu
       // L'adversaire barre ce bout de chemin : le robot s'arrête où il est, et ne recalcule rien tant que rien ne change.
       if (adv && this.barre(dep.prefixe)) {
-        if (dep.recul && !this.recul) this.recul = { Q: D, excl: dep.excl || [] };
+        if (dep.recul && !this.recul) this.recul = { Q: D, u: dep.u, excl: dep.excl || [] };
         this.cond.arreter(); this.cible = null;
         if (this.cond.vitesse() >= 30) { this.phase = 'freinage'; return; }
         if (!this.attente) { this.attente = true; this.note("l'adversaire barre mon recul : j'attends qu'il bouge", t); }
@@ -855,7 +868,7 @@ class Partie {
     for (const da of [0, 30, -30, 60, -60, 90, -90]) {
       const q = [pose[0] + 160 * Math.cos(rad(base + da)), pose[1] + 160 * Math.sin(rad(base + da)), pose[2]];
       if (q[0] < BORD || q[0] > TX - BORD || q[1] < BORD || q[1] > TY - BORD || ecart(q) < d + 30) continue;
-      if (!this.planif.troncon(pose, q, 0, [], null, null)) continue;
+      if (!this.planif.troncon(pose, q, MARGE_ETROITE, [], null, [0, null, 30])) continue;
       this.lancer(t, { type: 'degager', e: null, cible: null, pierre: null, titre: "Je m'écarte de l'adversaire" });
       this.plan = { P: q, Q: q, ids: [], type: 'degager' }; this.margePlan = null;
       this.note("l'adversaire est collé à moi : je m'écarte", t);
@@ -1109,7 +1122,7 @@ class Partie {
     const nRecul = dep.recul ? tout.length - 1 : 0;
     chemin.forEach(pousser);
     const n0 = tout.length; if (P) pousser(P);
-    this.trajet = { n: tout.length - 1, nRecul, approche: tout.length > n0 && tout.length > 1, exclR: dep.excl || [], exclA: exclA || [] };
+    this.trajet = { n: tout.length - 1, nRecul, uRecul: dep.recul ? dep.u : null, approche: tout.length > n0 && tout.length > 1, exclR: dep.excl || [], exclA: exclA || [] };
     const tol = P ? TOL_ACTION : this.a && (this.a.type === 'attendre' || this.a.type === 'degager') ? TOL_PASSAGE : TOL_ARRIVEE;
     const m = this.monde; this.planif.lire(m);
     const ecarts = this.planif.virages(tout, this.margePierres === undefined ? m.marges.planification : this.margePierres, m.adversaire ? m.marges.arret_adversaire : null);
@@ -1165,7 +1178,7 @@ class Partie {
     // De côté (piles de mur) : 100 mm suffisent. De face (came, linteau) : 200 mm, car les pierres
     // voisines de la came glissent le long de celle qu'on pose (110 mm de profondeur).
     const [ux, uy] = EMPL[a.e].deg, face = ux !== 0 && !(a.type === 'prendre' && a.e === 'avant'), d = face ? m.marges.approche_face : m.marges.approche;
-    for (const f of a.pierre === 'linteau' ? [0.4, 0.5, 0.75, 1] : face ? [1, 0.75, 0.5] : [1, 1.5, 2, 0.75, 0.5]) {
+    for (const f of a.pierre === 'linteau' ? [0.4, 0.5, 0.75, 1] : face ? [1, 0.75, 0.65] : [1, 1.5, 2, 0.75, 0.5]) {
       const [x, y] = versTable(P, ux * d * f, uy * d * f), Q = [x, y, P[2]];
       if (m.collisions(Q, m.marges.planification, [], null).length) continue;
       if (this.planif.troncon(Q, P, 0, ex, null, null)) return Q;
@@ -1207,8 +1220,8 @@ class Partie {
       if (this.tGarde === null) this.tGarde = t;
       if (t - this.tGarde > 1) {                   // arrêté par la garde depuis 1 s : faire autre chose (en reculant d'abord si le geste était commencé)
         const tr = this.trajet, i = this.cond.segment(), l = this.cond.resteChemin(pose);
-        if (approche) this.recul = { Q: this.plan.Q, excl: tr.exclA };
-        else if (i < tr.nRecul) this.recul = { Q: l[tr.nRecul - i], excl: tr.exclR };
+        if (approche) this.recul = { Q: this.plan.Q, u: unitaire(versRobot(this.plan.P, this.plan.Q[0], this.plan.Q[1])), excl: tr.exclA };
+        else if (i < tr.nRecul) this.recul = { Q: l[tr.nRecul - i], u: tr.uRecul, excl: tr.exclR };
         this.cond.arreter(); this.cible = null; this.tGarde = null; this.garde = null; this.phase = 'freinage'; return;
       }
     } else { this.tGarde = null; if (e === 'en_route' && a) this.statut = a.titre; }
@@ -1230,7 +1243,7 @@ class Partie {
       else this.excl = this.monde.poser(a.e, this.poseVraie ? this.poseVraie() : pose, this.plan.ids);
       if (this.plan.Q !== this.plan.P) {             // recul dans l'axe du robot, d'où il est vraiment arrivé (pas vers le point prévu)
         const R = this.plan.R || this.plan.Q, [rx, ry] = versRobot(this.plan.P, R[0], R[1]), [qx, qy] = versTable(pose, rx, ry);
-        this.recul = { Q: [qx, qy, pose[2]], axe: [rx, ry], ici: pose, excl: this.excl, libre: a.type === 'prendre' && !this.excl.length };
+        this.recul = { Q: [qx, qy, pose[2]], u: unitaire([rx, ry]), excl: this.excl, libre: a.type === 'prendre' && !this.excl.length };
       }
       const n = this.plan.ids.length;
       this.note(`${a.titre} : ${a.type === 'prendre' ? 'pris' : 'posé'} (${n} pierre${n > 1 ? 's' : ''})`, t);
@@ -1371,6 +1384,9 @@ class Suiveur {
     const k = Math.max(0, Math.min(1, x / s.L));
     return [s.p[2] + deg(s.dth) * k, k > 0 && k < 1 ? s.dth / s.L : 0];
   }
+  /* Rotation sur place : ce qui reste à tourner (degrés), dans le sens prévu par le chemin. Pour un
+     demi-tour, le plus court depuis le cap mesuré peut être l'autre sens, que personne n'a vérifié. */
+  resteRot(s, cap) { let e = ecartCap(s.q[2], cap); if (e * s.dth < 0 && Math.abs(e) > 90) e += 360 * Math.sign(s.dth); return e; }
   /* Vitesse à d mm du but pour s'y arrêter : freinage constant, puis proportionnelle à la distance (sans à-coup entre les deux). */
   arret(d) { const f = DYN.frein, g = DYN.gain; return d <= f / (g * g) ? g * d : Math.sqrt(2 * f * d - f * f / (g * g)); }
   consigne(p, dt) {
@@ -1391,7 +1407,7 @@ class Suiveur {
     const s = S[this.i], dernier = this.i === n - 1, d = hyp(s.q[0] - p[0], s.q[1] - p[1]);
     if (dernier && d < this.tol[0] && Math.abs(ecartCap(s.q[2], p[2])) < this.tol[1]) arrive = true;
     else if (s.rot) {
-      const e = rad(ecartCap(s.q[2], p[2])), v = Math.min(this.v, DYN.gain * d);
+      const e = rad(this.resteRot(s, p[2])), v = Math.min(this.v, DYN.gain * d);
       if (d > 1e-6) { vx = v * (s.q[0] - p[0]) / d; vy = v * (s.q[1] - p[1]) / d; }
       w = Math.sign(e) * Math.min(DYN.w, DYN.gainCap * Math.abs(e), Math.sqrt(2 * DYN.alpha * Math.abs(e)));
     } else {
@@ -1453,7 +1469,7 @@ class Conducteur {
     const sv = this.sv, K = [0.34, 0.67, 1];
     if (this.mode !== 'chemin' || !sv.S.length) { const H = Math.max(0.25, hyp(vx, vy) / 800 + 0.15); return K.map(k => integrer(pose, vx, vy, w, H * k)); }
     const s = sv.S[sv.i];
-    if (s.rot) { const e = ecartCap(s.q[2], pose[2]), a = deg(Math.abs(w) * 0.15 + w * w / 8) + 2; return K.map(k => [pose[0], pose[1], pose[2] + Math.sign(e) * Math.min(Math.abs(e), a * k)]); }
+    if (s.rot) { const e = sv.resteRot(s, pose[2]), a = deg(Math.abs(w) * 0.15 + w * w / 8) + 2; return K.map(k => [pose[0], pose[1], pose[2] + Math.sign(e) * Math.min(Math.abs(e), a * k)]); }
     const vg = sv.virage && sv.virage.reste > 0 ? sv.virage : null;
     if (vg) {                                        // en plein virage : la vitesse tourne peu à peu vers la nouvelle direction
       let [x, y] = pose, [ux, uy] = sv.vt, l = 0, t = 0; const out = [], h = 0.02;
