@@ -52,6 +52,11 @@ def interpoler(p0, p1, k):
     return (p0[0] + k * (p1[0] - p0[0]), p0[1] + k * (p1[1] - p0[1]), p0[2] + k * ecart_cap(p1[2], p0[2]))
 
 
+def _bord(tolerant):
+    """De combien le robot peut dépasser de la table près du départ d'un chemin (mm)."""
+    return tolerant[3] if len(tolerant) > 3 and tolerant[3] else 1e-6
+
+
 def _rad(a):
     """Degrés -> radians, calculé comme dans moteur.js (mêmes coûts, mêmes cases)."""
     return a * math.pi / 180
@@ -116,6 +121,26 @@ class Planificateur:
         prevu = getattr(m, "adversaire_prevu", None)
         return [m.adversaire] if prevu is None else [m.adversaire, prevu]
 
+    def hors(self, pose):
+        """De combien le robot, avec ce qu'il porte, dépasse de la table en
+        cette pose (mm ; 0 : il est dedans). Après `lire`."""
+        th = math.radians(pose[2])
+        c, s = math.cos(th), math.sin(th)
+        h = 0.0
+        for cx, cy, la, lb, cap in self._parts_tableau:
+            x, y = pose[0] + c * cx - s * cy, pose[1] + s * cx + c * cy
+            ct, st = abs(math.cos(th + cap)), abs(math.sin(th + cap))
+            ex, ey = ct * la + st * lb, st * la + ct * lb
+            h = max(h, ex - x, x + ex - T.TABLE_X, ey - y, y + ey - T.TABLE_Y)
+        return float(h)
+
+    def bord_depart(self, pose):
+        """Au départ d'un chemin, le robot peut dépasser de la table d'un rien :
+        une pile qu'il porte longe le bord, ou sa position mesurée a bougé. Il
+        a le droit de repartir, sans en sortir davantage (0,5 mm)."""
+        h = self.hors(pose)
+        return h + 0.5 if h > 1e-6 else 0.0
+
     def pose_libre(self, pose, marge, exclure=(), marge_adversaire=None):
         """Comme `libre`, en plus rapide (après `lire`)."""
         return self._poses_libres(np.array([pose], float), marge, exclure, marge_adversaire)
@@ -137,18 +162,22 @@ class Planificateur:
                  pas_mm=10.0, pas_deg=2.0):
         """Vrai si le robot peut aller de p0 à p1 (translation et rotation
         interpolées ensemble) sans rien toucher, avec cette marge.
-        tolerant = (marge, marge_adversaire, distance_mm) : marges plus
+        tolerant = (marge, marge_adversaire, distance_mm[, bord]) : marges plus
         petites tant que le robot est à moins de distance_mm de p0 (il vient
-        de poser une pile qu'il frôle encore, ou sa position a sauté)."""
+        de poser une pile qu'il frôle encore, ou sa position a sauté) ; bord :
+        de combien il peut dépasser de la table sur cette distance (voir
+        `bord_depart`)."""
         d, k, poses = self.echantillons(p0, p1, pas_mm, pas_deg)
         if tolerant is None:
             return self._poses_libres(poses, marge, exclure, marge_adversaire)
+        bord = _bord(tolerant)
         if d < 1.0:
             # Au départ d'un chemin, le robot a le droit d'être plus près des pierres que la
             # marge. Mais s'il tourne sur place, ses coins balaient : 15 mm au moins.
-            return self._poses_libres(poses, max(tolerant[0], min(marge, MARGE_ROTATION_MM)), exclure, tolerant[1])
+            return self._poses_libres(poses, max(tolerant[0], min(marge, MARGE_ROTATION_MM)), exclure,
+                                      tolerant[1], bord)
         pres = k * d <= tolerant[2]
-        return (self._poses_libres(poses[pres], tolerant[0], exclure, tolerant[1])
+        return (self._poses_libres(poses[pres], tolerant[0], exclure, tolerant[1], bord)
                 and self._poses_libres(poses[~pres], marge, exclure, marge_adversaire))
 
     @staticmethod
@@ -171,9 +200,9 @@ class Planificateur:
                           math.sin(math.radians(r.cap))) for r in rects]).reshape(-1, 6)
 
     @staticmethod
-    def _places(poses, parts):
+    def _places(poses, parts, bord=1e-6):
         """Les parties du robot (K) posées en chaque pose (N) : centres, axes,
-        demi-côtés, et celles qui sortent de la table."""
+        demi-côtés, et celles qui sortent de la table (de plus de `bord` mm)."""
         th = np.radians(poses[:, 2])[:, None]              # (N, 1)
         c, s = np.cos(th), np.sin(th)
         x = poses[:, 0, None] + c * parts[:, 0] - s * parts[:, 1]      # (N, K) : centres des parties
@@ -182,7 +211,7 @@ class Planificateur:
         ct, st = np.cos(t), np.sin(t)
         la, lb = parts[:, 2], parts[:, 3]
         ex, ey = np.abs(ct) * la + np.abs(st) * lb, np.abs(st) * la + np.abs(ct) * lb
-        dehors = (x - ex < -1e-6) | (x + ex > T.TABLE_X + 1e-6) | (y - ey < -1e-6) | (y + ey > T.TABLE_Y + 1e-6)
+        dehors = (x - ex < -bord) | (x + ex > T.TABLE_X + bord) | (y - ey < -bord) | (y + ey > T.TABLE_Y + bord)
         return x, y, ct, st, la, lb, dehors
 
     @staticmethod
@@ -217,7 +246,7 @@ class Planificateur:
             obs = self._obstacles_vus[cle] = self.tableau_obstacles(rects)
         return obs
 
-    def _libres_chacune(self, poses, marge, exclure, marge_adversaire, paquet=1200):
+    def _libres_chacune(self, poses, marge, exclure, marge_adversaire, paquet=1200, bord=1e-6):
         """Comme _poses_libres, mais la réponse pour chaque pose (tableau de
         booléens). Par paquets, en ne regardant que les obstacles assez proches
         du paquet pour pouvoir être touchés."""
@@ -226,7 +255,7 @@ class Planificateur:
         libres = np.empty(len(poses), bool)
         for i in range(0, len(poses), paquet):
             p = poses[i:i + paquet]
-            x, y, ct, st, la, lb, dehors = self._places(p, self._parts_tableau)
+            x, y, ct, st, la, lb, dehors = self._places(p, self._parts_tableau, bord)
             gene = dehors.any(axis=1)
             if len(obs):
                 pres = ((obs[:, 0] > p[:, 0].min() - portee) & (obs[:, 0] < p[:, 0].max() + portee)
@@ -260,10 +289,12 @@ class Planificateur:
             tourne = (droit & (d < 1.0))[qui]
             pres = (droit & (d >= 1.0))[qui] & (k * d[qui] <= tolerant[2])
             libres = np.empty(len(poses), bool)
-            for masque, mg, adv in ((tourne, max(tolerant[0], min(marge, MARGE_ROTATION_MM)), tolerant[1]),
-                                    (pres, tolerant[0], tolerant[1]), (~tourne & ~pres, marge, marge_adversaire)):
+            bord = _bord(tolerant)
+            for masque, mg, adv, b in ((tourne, max(tolerant[0], min(marge, MARGE_ROTATION_MM)), tolerant[1], bord),
+                                       (pres, tolerant[0], tolerant[1], bord),
+                                       (~tourne & ~pres, marge, marge_adversaire, 1e-6)):
                 if masque.any():
-                    libres[masque] = self._libres_chacune(poses[masque], mg, exclure, adv)
+                    libres[masque] = self._libres_chacune(poses[masque], mg, exclure, adv, bord=b)
         return np.logical_and.reduceat(libres, debuts)
 
     def _raccords(self, p0, p1, marge, exclure, marge_adversaire, tolerant=None):
@@ -281,7 +312,7 @@ class Planificateur:
         nu = len(uniques)
         return [bool(r[rangs[(p, m)]] and r[nu + i]) for i, (p, m) in enumerate(zip(p0, milieux))]
 
-    def _poses_libres(self, poses, marge, exclure, marge_adversaire):
+    def _poses_libres(self, poses, marge, exclure, marge_adversaire, bord=1e-6):
         """Comme `libre` (Monde.collisions), mais pour toutes les poses d'un
         tronçon, toutes les parties du robot et tous les obstacles d'un seul
         coup (numpy) : beaucoup plus rapide."""
@@ -289,7 +320,7 @@ class Planificateur:
             return True
         obs = self._obstacles(marge, exclure, marge_adversaire)
         # (K, 5) : cx, cy, demi-long, demi-larg, cap (rad)
-        x, y, ct, st, la, lb, dehors = self._places(poses, self._parts_tableau)
+        x, y, ct, st, la, lb, dehors = self._places(poses, self._parts_tableau, bord)
         if dehors.any():
             return False
         if len(obs) == 0:
@@ -419,13 +450,15 @@ class Planificateur:
         depart = (float(depart[0]), float(depart[1]), float(depart[2]) % 360.0)
         buts = [(float(b[0]), float(b[1]), float(b[2]) % 360.0) for b in buts]
         adv_depart = None if marge_adversaire is None else min(marge_adversaire, m["arret_adversaire"])
+        # De même s'il dépasse de la table d'un rien : sur cette distance, il n'en sort pas davantage.
+        bord = self.bord_depart(depart)
         if marge_depart is None:
             marge_depart = 0.0
             for x in (marge, 20.0, 10.0, 5.0):
-                if x <= marge and self._poses_libres(np.array([depart], float), x, exclure, None):
+                if x <= marge and self._poses_libres(np.array([depart], float), x, exclure, None, bord or 1e-6):
                     marge_depart = x
                     break
-        tolerant = (marge_depart, adv_depart, distance_tolerante)
+        tolerant = (marge_depart, adv_depart, distance_tolerante, bord)
 
         # 1. Directement : translation pure, ou rotation puis translation, ou l'inverse.
         meilleur = None
@@ -492,7 +525,7 @@ class Planificateur:
         # Raccord du départ à la grille : d'abord tout près ; si le robot est
         # dans la zone que la grille (prudente) croit occupée, jusqu'à 120 mm,
         # avec les marges réduites sur tout le raccord (il s'éloigne de ce qu'il frôle).
-        for rayon, tol in ((2, tolerant), (6, (tolerant[0], tolerant[1], 1e9))):
+        for rayon, tol in ((2, tolerant), (6, (tolerant[0], tolerant[1], 1e9, tolerant[3]))):
             # cases libres d'où un chemin mène à un but
             essais = [(j, i, k) for j, i, k in self._voisinage(jd, id_, kd, rayon) if zones[idx(j, i, k)] in zones_but]
             libres = self._raccords([depart] * len(essais), [self._pose(*e) for e in essais],

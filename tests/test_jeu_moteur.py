@@ -143,6 +143,21 @@ def test_robot_charge_et_adversaire():
     assert pl.planifier(depart, but, marge_adversaire=150) is None
 
 
+def test_depart_qui_depasse_de_la_table_d_un_rien():
+    """La position mesurée met le robot 0,1 mm hors de la table (il longe le bord). Avant le
+    02/12/2026, aucun chemin ne partait de là. Maintenant il repart, sans sortir davantage."""
+    m = Monde()
+    pl = Planificateur(m)
+    demi = m.corps.long / 2
+    depart = (demi - 0.1, 1000.0, 0.0)
+    pl.lire(m, None)
+    assert abs(pl.hors(depart) - 0.1) < 1e-9 and pl.hors((demi, 1000.0, 0.0)) < 1e-9
+    assert pl.planifier(depart, (demi + 300.0, 1000.0, 0.0)) is not None           # vers l'intérieur
+    assert pl.planifier(depart, (demi - 0.1, 1040.0, 0.0)) is not None             # le long du bord, 4 cm
+    assert pl.planifier(depart, (demi - 2.0, 1040.0, 0.0)) is None                 # pas plus dehors
+    assert pl.planifier(depart, (demi - 0.1, 1200.0, 0.0)) is None                 # ni dehors plus de 6 cm
+
+
 def test_zone_fermee_par_des_pierres():
     """Arrivée libre mais entourée de pierres : refusée tout de suite, sans explorer la
     grille (avant le 02/12/2026 : jusqu'à 150 000 cases, 12 s sur le PC)."""

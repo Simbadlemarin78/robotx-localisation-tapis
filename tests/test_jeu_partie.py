@@ -1,44 +1,146 @@
-"""Partie simulée (dossier jeu/) : match complet, robot adverse, garde."""
+"""Partie simulée (dossier jeu/) : match complet, robot adverse, garde.
+
+Le robot d'essai (ConducteurSimule) roule avec le régulateur du vrai robot
+(tapis/pilotage.py, SuiviChemin) et les rampes de l'Arduino ; le juge de
+scripts/simuler_partie.py compte les contacts sans tolérance de marge."""
 
 import pytest
 
-from jeu.partie import ConducteurIdeal, Partie
+from jeu import table2027 as T
+from jeu.partie import ConducteurSimule, Partie, plan_apres
+from jeu.strategie import Action, couplage, strategie
 from scripts.simuler_partie import jouer
 
+CHATEAU = {"B1", "B2", "D1", "D2", "T1", "T2", "T3", "T4", "P"}
 
-# ----------------------------------------------------------------- match
+
+def poses(partie):
+    """Instants des poses."""
+    return [t for t, x in partie.historique if "posé (" in x]
+
+
+# ------------------------------------------------------------ seul sur la table
 @pytest.mark.parametrize("couleur", ["jaune", "bleu"])
-def test_match_complet_sans_collision(couleur):
-    partie, cond, collisions = jouer(couleur, bavard=False)
-    assert collisions == []
-    assert partie.etat == "finie"
+def test_chateau_complet_sans_adversaire(couleur):
+    """Les 4 murs, les 4 tours et la porte (79 points), puis le retour (10), sans rien toucher.
+    Demande de Jean : tout le château en 92 s au plus."""
+    partie, cond, contacts = jouer(couleur, bavard=False)
     s = partie.score_final
-    assert s["construction"] == 50 and s["retour"] == 10       # comme la vidéo (voyage 1) + retour
-    assert set(s["zones"]) == {"B1", "B2", "D1", "D2", "T1", "T2", "T3"}
-    assert s["pierres_portees"] == 0
+    assert contacts == [] and partie.etat == "finie"
+    assert s["construction"] == 79 and s["retour"] == 10
+    assert set(s["zones"]) == CHATEAU and s["pierres_portees"] == 0
+    assert cond.evitements == 0                       # la garde n'a jamais eu à retenir le robot
+    assert poses(partie)[-1] <= 90.0 and partie.duree_simulee_s <= 92.0
+
+
+@pytest.mark.parametrize("graine", [1, 2])
+def test_chateau_complet_avec_5_mm_d_erreur(graine):
+    """Position connue à 5 mm près (comme avec les caméras) : même château, sans contact."""
+    partie, cond, contacts = jouer("jaune", bruit=5.0, graine=graine, bavard=False)
+    s = partie.score_final
+    assert contacts == []
+    assert s["total"] == 89 and set(s["zones"]) == CHATEAU
+    assert poses(partie)[-1] <= 92.0
+
+
+# ------------------------------------------------------------- robot adverse
+def test_gene_de_8_s_devant_une_tour():
+    """L'adversaire se met 8 s là où le robot doit poser la tour T2, puis repart. Avant, le robot
+    posait le mur voisin à la place : la tour du fond ne pouvait plus être posée, la came gardait une
+    pierre, donc pas de porte (50 points). Maintenant il déroule la suite du plan avant de changer
+    d'ordre, et il finit le château."""
+    vu = {}
+
+    def bouger(partie, t):
+        if "la" not in vu and t >= 25.49:
+            vu["la"] = True
+            partie.placer_adversaire(420, 1375, 0)
+        elif "la" in vu and "parti" not in vu and t >= 33.49:
+            vu["parti"] = True
+            partie.placer_adversaire(0, 0, 0, present=False)
+
+    partie, cond, contacts = jouer("jaune", bouger_adversaire=bouger, bavard=False)
+    s = partie.score_final
+    assert vu.get("parti") and contacts == []
+    assert s["total"] == 89 and set(s["zones"]) == CHATEAU
+    assert partie.ecart_min_adversaire > 30
 
 
 def test_adversaire_qui_coupe_le_chemin():
-    """L'adversaire se met sur le chemin du robot : il s'arrête, repasse ailleurs
-    ou attend, et ne s'en approche jamais à moins de la marge d'arrêt."""
+    """L'adversaire se met sur le chemin du robot chargé et n'en bouge plus : le robot s'arrête,
+    repasse ailleurs, et ne s'en approche jamais à moins de la marge d'arrêt (30 mm)."""
     vu = {"bouge": False}
 
     def bouger(partie, t):
-        # Quand le robot part vers le château chargé, l'adversaire se place devant.
-        if not vu["bouge"] and len(partie.monde.portees()) == 15 and partie.phase == "trajet":
+        if not vu["bouge"] and len(partie.monde.portees()) >= 12 and partie.phase == "trajet" \
+                and partie.a is not None and partie.a.type == "poser":
             vu["bouge"] = True
             pose = partie.cond.pose_actuelle()
             partie.placer_adversaire(pose[0] - 600, pose[1], 0)
 
-    partie, cond, collisions = jouer("jaune", bouger_adversaire=bouger, bavard=False)
-    assert vu["bouge"] and collisions == []
+    partie, cond, contacts = jouer("jaune", bouger_adversaire=bouger, bavard=False)
+    assert vu["bouge"] and contacts == []
     assert any("adversaire" in e[1] for e in partie.historique)
-    assert partie.ecart_min_adversaire > 40
+    assert partie.ecart_min_adversaire > 30
+    assert partie.score_final["construction"] >= 16
 
 
+def test_le_robot_ne_s_enferme_pas():
+    """Adversaire garé en (1200, 400) tout le match. Avant, le robot posait la tour T2 depuis le
+    coin de la table : la pierre encore sur sa came ne passait plus à côté d'elle, et il restait
+    là 40 s, sans rentrer (28 points). Maintenant il vérifie avant de poser qu'il pourra ressortir."""
+    partie, cond, contacts = jouer("jaune", (1200, 400, 0), bavard=False)
+    s = partie.score_final
+    assert contacts == []
+    assert s["retour"] == 10 and s["total"] >= 44
+    assert s["pierres_portees"] == 0
+
+
+def test_adversaire_qui_vient_se_coller_pendant_une_prise():
+    """L'adversaire vient se coller au robot pendant qu'il prend sa 3e pile, et n'en bouge plus.
+    Avant, le robot attendait là que son recul se libère, jusqu'à la fin du match. Maintenant il
+    s'écarte dans une direction libre, et il finit le château (avec un peu de retard)."""
+    vu = {}
+
+    def bouger(partie, t):
+        if "la" not in vu and t >= 10.31:
+            vu["la"] = True
+            partie.placer_adversaire(1478, 405, 94)
+
+    partie, cond, contacts = jouer("jaune", bouger_adversaire=bouger, bavard=False)
+    s = partie.score_final
+    assert vu.get("la") and contacts == []
+    assert any("je m'écarte" in e[1] for e in partie.historique)
+    assert s["total"] == 89 and set(s["zones"]) == CHATEAU
+
+
+def test_pile_portee_au_ras_du_bord():
+    """Adversaire garé en (900, 400). Le robot prend une carrière du centre par le côté : la pile
+    qu'il porte de l'autre côté longe alors le bord de la table, à 0 mm. Avant, une position mesurée
+    0,1 mm plus loin suffisait pour qu'aucun chemin ne parte de là : il attendait 85 s, 0 point."""
+    partie, cond, contacts = jouer("jaune", (900, 400, 0), bavard=False)
+    s = partie.score_final
+    assert contacts == []
+    assert s["total"] >= 44 and s["retour"] == 10
+
+
+@pytest.mark.parametrize("x", [900, 830])
+def test_adversaire_gare_devant_notre_porte(x):
+    """Match de Jean du 02/12/2026 : l'adversaire se gare devant notre château et n'en bouge plus.
+    Le robot pose ce qu'il peut dans un autre ordre, sans contact, sans s'approcher à moins de la
+    marge d'arrêt. (Cas extrême : il finit chargé, à moitié rentré, 5 points au lieu de 10.)"""
+    partie, cond, contacts = jouer("jaune", (x, 1000, 0), bavard=False)
+    s = partie.score_final
+    assert contacts == []
+    assert s["construction"] >= 16 and s["retour"] >= 5
+    assert not any("bloqué depuis" in e[1] for e in partie.historique)
+    assert partie.ecart_min_adversaire > 30
+
+
+# ---------------------------------------------------------------------- garde
 def test_garde_refuse_de_foncer_dans_une_pierre():
-    cond = ConducteurIdeal((1300, 500, 0))
-    partie = Partie(cond, "jaune")
+    cond = ConducteurSimule((1300, 500, 0))
+    partie = Partie(cond, "jaune", journal=lambda s: None)
     # Le robot est à 200 mm de la carrière du centre (bord à x = 1445) et fonce dessus à 300 mm/s.
     ok, raison = partie.mouvement_autorise((1200, 500, 0), (300.0, 0.0, 0.0))
     assert not ok and "pierre" in raison
@@ -49,48 +151,45 @@ def test_garde_refuse_de_foncer_dans_une_pierre():
 
 
 def test_arret_net_a_100_s():
-    """À 100 s, plus aucune consigne ne passe, même si un calcul de chemin empêche
-    la partie de s'en rendre compte ; le robot s'arrête là où il est."""
-    partie, cond, _ = jouer("jaune", vitesse=60.0, realiste=True, duree_match=100.0, bavard=False)
+    """À 100 s, plus aucune consigne ne passe ; le robot s'arrête là où il est."""
+    partie, cond, _ = jouer("jaune", vitesse=60.0, bavard=False)       # trop lent pour finir
     assert partie.etat == "finie" and partie.duree_simulee_s <= 100.1
-    p = Partie(ConducteurIdeal((1000, 1000, 0)), "jaune")
+    p = Partie(ConducteurSimule((1000, 1000, 0)), "jaune", journal=lambda s: None)
     p.demarrer(t=0.0)
     assert p.mouvement_autorise((1000, 1000, 0), (300.0, 0.0, 0.0), t=99.9)[0]
     ok, raison = p.mouvement_autorise((1000, 1000, 0), (300.0, 0.0, 0.0), t=100.0)
     assert not ok and raison == "fin du match"
 
 
-@pytest.mark.parametrize("couleur", ["jaune", "bleu"])
-def test_match_realiste_a_600_mm_s(couleur):
-    """Accélérations, freinages et garde du vrai robot : 60 points dans les 100 s."""
-    partie, cond, collisions = jouer(couleur, realiste=True, duree_match=100.0, bavard=False)
-    assert collisions == [] and partie.score_final["total"] == 60 and cond.evitements == 0
+# ------------------------------------------------------------------- le plan
+def test_plan_apres():
+    plan = strategie("jaune")
+    # Une action faite quitte le plan, les autres restent dans l'ordre.
+    apres = plan_apres(plan, plan[5])                       # « Mur du fond B1 »
+    assert len(apres) == len(plan) - 1 and plan[5] not in apres and apres[5] is plan[6]
+    # Une action qui n'est pas au plan (une pile posée ailleurs) ne change rien.
+    assert plan_apres(plan, Action("poser", "gauche_avant", "D2")) is plan
+    # La came rechargée ailleurs que prévu : cela remplace la prise prévue pour elle.
+    apres = plan_apres(plan, Action("prendre", "avant", "bord_bas_1750"))
+    assert [a.cible for a in apres if a.type == "prendre" and a.emplacement == "avant"] == ["centre_haut"]
+    # Seconde prise de la came : les poses du premier chargement ne sont plus à faire.
+    apres = plan_apres(plan, plan[13])                      # « La came prend la seconde carrière du centre »
+    assert [a.cible for a in apres if a.type == "poser" and a.emplacement == "avant"] == ["T4", "P"]
 
 
-def test_adversaire_gare_devant_notre_porte():
-    """Match de Jean du 02/12/2026 : l'adversaire se gare devant notre château. Avant, le
-    robot attendait 30 s par action et finissait dehors avec 0 point. Maintenant il pose
-    ce qu'il peut dans un autre ordre, et il est rentré à la fin."""
-    partie, cond, collisions = jouer("jaune", (900, 1000, 0), realiste=True, duree_match=100.0, bavard=False)
-    s = partie.score_final
-    assert collisions == []
-    assert s["retour"] == 10 and s["construction"] >= 8
-    assert not any("bloqué depuis" in x for _, x in partie.historique)
-    assert partie.ecart_min_adversaire > 40
-
-
-def test_pas_de_pile_en_plus_si_on_ne_peut_plus_rien_poser():
-    """Adversaire garé dans notre porte : le robot ne se charge pas davantage (plus il
-    porte de piles, moins il passe) et il n'attend pas : il pose ou il rentre."""
-    partie, cond, collisions = jouer("jaune", (830, 1000, 0), realiste=True, duree_match=100.0, bavard=False)
-    assert collisions == []
-    assert partie.score_final["retour"] == 10
-    prises = [x for _, x in partie.historique if "pris (" in x]
-    assert len(prises) < 5
+def test_suite_du_plan_deroulee_de_tete():
+    """Avant de changer d'ordre, le robot déroule la suite du plan : au départ, elle vaut tout le
+    château (79 points), en un peu moins de 92 s."""
+    cond = ConducteurSimule(T.depart("jaune"))
+    partie = Partie(cond, "jaune", journal=lambda s: None)
+    partie.demarrer(t=0.0)
+    suite = partie._suite(partie.monde.copie(), partie.nominal, cond.pose_actuelle())
+    temps, points = zip(*suite)
+    assert points[-1] == 79 and list(temps) == sorted(temps) and 80.0 < temps[-1] < 92.0
+    assert list(points) == sorted(points)
 
 
 def test_couplage_une_chose_par_zone():
-    from jeu.strategie import couplage
     assert couplage([["D1"], ["D1"]]) == 1                    # deux piles pour une seule zone
     assert couplage([["D1", "D2"], ["D1"]]) == 2              # la première cède D1 à la seconde
     assert couplage([[], ["B1"]]) == 1

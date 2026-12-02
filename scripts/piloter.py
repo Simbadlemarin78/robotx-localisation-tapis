@@ -499,7 +499,7 @@ class Pilote:
                             commande = self.envoyer_garde(pose, commande)
             elif pose is not None and self.statut.startswith("en attente"):
                 self.statut = "prêt : clique sur la carte"
-                self.journaliser(t, pose, cible or self.conduite.fin, commande)
+            self.journaliser(t, pose, cible or self.conduite.fin, commande)
             if scenario is not None and not scenario and self.cible is None and not en_partie and pose is not None:
                 return
             if self.partie is not None and self.args.demarrer_partie:
@@ -842,7 +842,8 @@ def main():
         print(f"Partie simulée ({args.jeu}) : robot {r['long_mm']:.0f} x {r['larg_mm']:.0f} mm, "
               f"30 pierres virtuelles ; bouton « Démarrer » sur la page.", flush=True)
     serveur(pilote, args.port_web)
-    threading.Thread(target=pilote.boucle_localisation, daemon=True).start()
+    fil_localisation = threading.Thread(target=pilote.boucle_localisation, daemon=True)
+    fil_localisation.start()
     print(f"Page de pilotage : http://<adresse>:{args.port_web}   (Ctrl+C pour arrêter)", flush=True)
     scenario = None
     if args.scenario:
@@ -858,6 +859,9 @@ def main():
         for v in pilote.voies:
             if v.flux is not None:
                 v.flux.arreter()
+        # La boucle de localisation finit son tour avant la fin du programme : sinon Python pouvait
+        # s'arrêter au milieu d'un calcul et afficher « Exception in thread » (sans conséquence).
+        fil_localisation.join(timeout=2.0)
         entete = ["t", "x_est", "y_est", "cap_est", "x_cible", "y_cible", "vx", "vy", "w"]
         if args.simulation:
             entete += ["x_vrai", "y_vrai", "cap_vrai"]

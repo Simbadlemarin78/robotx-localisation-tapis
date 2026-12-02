@@ -227,6 +227,19 @@ class Monde:
             touches.append("bord")
         return touches
 
+    def corps_libre(self, p0, p1, marge, exclure=()):
+        """Le corps du robot (sans ce qu'il porte), tout le long de la ligne
+        droite p0 -> p1 (même cap), reste-t-il à plus de `marge` des pierres de
+        la table ?"""
+        obs = [r.gonfle(marge) for r, _ in self.obstacles(exclure)]
+        n = max(1, int(math.ceil(math.hypot(p1[0] - p0[0], p1[1] - p0[1]) / 10.0)))
+        for i in range(n + 1):
+            k = i / n
+            c = self.corps.place((p0[0] + k * (p1[0] - p0[0]), p0[1] + k * (p1[1] - p0[1]), p0[2]))
+            if any(chevauchent(c, o) for o in obs):
+                return False
+        return True
+
     # ---------------------------------------------------- manipulations
     def poses_portees(self, pose):
         """Met à jour la position sur la table des pierres portées."""

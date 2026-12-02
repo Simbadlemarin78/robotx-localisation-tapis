@@ -121,6 +121,16 @@ class Monde {
     if (bords && !parts.every(p => dansBoite(p, 0, 0, TX, TY))) t.push('bord');
     return t;
   }
+  /* Le corps du robot (sans ce qu'il porte), tout le long de la ligne droite p0 -> p1 (même cap), reste-t-il
+     à plus de `marge` des pierres de la table ? */
+  corpsLibre(p0, p1, marge, exclure = []) {
+    const obs = this.obstacles(exclure).map(o => gonfle(o.r, marge)), n = Math.max(1, Math.ceil(hyp(p1[0] - p0[0], p1[1] - p0[1]) / 10));
+    for (let i = 0; i <= n; i++) {
+      const k = i / n, c = place(this.corps, [p0[0] + k * (p1[0] - p0[0]), p0[1] + k * (p1[1] - p0[1]), p0[2]]);
+      if (obs.some(o => chevauchent(c, o))) return false;
+    }
+    return true;
+  }
   suivre(pose) { for (const p of this.portees()) { [p.x, p.y] = versTable(pose, p.rel[0], p.rel[1]); p.cap = pose[2] + p.rel[2]; } }
   prendre(e, ids, pose) {
     for (const i of ids) { const p = this.pierres[i]; p.etat = 'portee'; p.empl = e; p.carriere = null; p.rel = [EMPL[e].x, EMPL[e].y, EMPL[e].cap]; p.debout = false; }
@@ -213,12 +223,25 @@ class Planificateur {
     }
     return l;
   }
-  libre(pose, marge, exclure, margeAdv) {
+  /* De combien le robot, avec ce qu'il porte, dépasse de la table en cette pose (mm ; 0 : il est dedans). */
+  hors(pose) {
+    let h = 0;
+    for (const p of this.parts) {
+      const r = place(p, pose), c = Math.abs(Math.cos(rad(r.cap))), s = Math.abs(Math.sin(rad(r.cap)));
+      const ex = c * r.long / 2 + s * r.larg / 2, ey = s * r.long / 2 + c * r.larg / 2;
+      h = Math.max(h, ex - r.cx, r.cx + ex - TX, ey - r.cy, r.cy + ey - TY);
+    }
+    return h;
+  }
+  /* Au départ d'un chemin, le robot peut dépasser de la table d'un rien : une pile qu'il porte longe le
+     bord, ou sa position mesurée a bougé. Il a le droit de repartir, sans en sortir davantage (0,5 mm). */
+  bordDepart(pose) { const h = this.hors(pose); return h > 1e-6 ? h + 0.5 : 0; }
+  libre(pose, marge, exclure, margeAdv, bord = 1e-6) {
     const obs = this.listeObs(marge, exclure, margeAdv);
     for (const p of this.parts) {
       const r = place(p, pose), c = Math.abs(Math.cos(rad(r.cap))), s = Math.abs(Math.sin(rad(r.cap)));
       const ex = c * r.long / 2 + s * r.larg / 2, ey = s * r.long / 2 + c * r.larg / 2;
-      if (r.cx - ex < -1e-6 || r.cx + ex > TX + 1e-6 || r.cy - ey < -1e-6 || r.cy + ey > TY + 1e-6) return false;
+      if (r.cx - ex < -bord || r.cx + ex > TX + bord || r.cy - ey < -bord || r.cy + ey > TY + bord) return false;
       const ra = rayon(r);
       for (const o of obs) if (hyp(o.cx - r.cx, o.cy - r.cy) < ra + rayon(o) && chevauchent(r, o)) return false;
     }
@@ -231,7 +254,7 @@ class Planificateur {
     const sur = tol && d < 1 ? Math.max(tol[0], Math.min(marge, MARGE_ROTATION)) : null;
     for (let i = 0; i <= n; i++) {
       const pres = tol && i / n * d <= tol[2];
-      if (!this.libre(interpoler(p0, p1, i / n), sur !== null ? sur : pres ? tol[0] : marge, exclure, pres ? tol[1] : margeAdv)) return false;
+      if (!this.libre(interpoler(p0, p1, i / n), sur !== null ? sur : pres ? tol[0] : marge, exclure, pres ? tol[1] : margeAdv, pres && tol[3] ? tol[3] : 1e-6)) return false;
     }
     return true;
   }
@@ -351,8 +374,10 @@ class Planificateur {
     // Au départ, le robot peut être plus près des pierres que la marge (il vient d'en poser une, ou sa
     // position a sauté). Sur les 60 premiers mm, il garde l'écart qu'il a déjà (20, 10, 5 ou 0 mm) :
     // il peut longer une pierre, pas s'en approcher davantage.
-    let t0 = 0; for (const x of [marge, 20, 10, 5]) if (x <= marge && this.libre(dep, x, exclure, null)) { t0 = x; break; }
-    const tol = [t0, margeAdv === null ? null : Math.min(margeAdv, m.arret_adversaire), 60];
+    // De même s'il dépasse de la table d'un rien : sur ces 60 mm, il n'en sort pas davantage.
+    const tb = this.bordDepart(dep);
+    let t0 = 0; for (const x of [marge, 20, 10, 5]) if (x <= marge && this.libre(dep, x, exclure, null, tb || 1e-6)) { t0 = x; break; }
+    const tol = [t0, margeAdv === null ? null : Math.min(margeAdv, m.arret_adversaire), 60, tb];
     let best = null;
     buts.forEach((b, n) => this.directs(dep, b).forEach(c => {
       const k = this.cout(c);
@@ -375,7 +400,7 @@ class Planificateur {
     const hr = []; for (let k = 0; k < NK; k++) hr.push(Math.max(0, Math.min(...eb.map(e => { const q = Math.abs(k - e[2]); return Math.min(q, NK - q); })) * un - un));
     const h = (c, k) => hd[c] + hr[k];
     const g = new Map(), par = new Map(), t = new Tas();
-    for (const [r, tl] of [[2, tol], [6, [tol[0], tol[1], 1e9]]]) {
+    for (const [r, tl] of [[2, tol], [6, [tol[0], tol[1], 1e9, tol[3]]]]) {
       for (const e of this.voisinage(ed, r)) {
         const s = idx(e); if (!z[s] || !zb.has(z[s])) continue;
         const p = this.pose(...e);
@@ -649,7 +674,7 @@ const T_GESTE = 3, T_POSE = 6.5;                      // s : approche + prendre 
 const T_ACTION = 0.6, T_BASCULE = 1, AVANCE = 0.3;
 /* Le geste (pompes, bras) commence dès que le robot est à 15 mm du but et roule à moins de 60 mm/s ;
    la prise ou le lâcher lui-même se fait robot arrêté, et prend au moins 0,2 s. */
-const GESTE_A = 15, GESTE_V = 60, T_CONTACT = 0.2;    // s : prendre ou poser ; quart de tour ; la suite se décide avant la fin du geste
+const GESTE_A = 15, GESTE_V = 60, GESTE_ARRET = 20, T_CONTACT = 0.2;    // s : prendre ou poser ; quart de tour ; la suite se décide avant la fin du geste
 /* Patience, quand le plan ne passe pas : 5 s avant une action qui coûte des points, 12 s avant une
    pose qui en coûte plus qu'elle n'en rapporte (le plan a une dizaine de secondes d'avance sur les 100 s). */
 const PATIENCE = 5, PATIENCE_PERTE = 12;
@@ -672,7 +697,7 @@ class Partie {
     this.cond = cond; this.monde = new Monde(couleur); this.planif = new Planificateur(); this.duree = duree;
     Object.assign(this, { etat: 'pret', nominal: strategie(couleur, plan).filter(a => a.type !== 'retour'), a: null, devie: false, dejaDevie: false, phase: null, plan: null, cible: null, trajet: null, recul: null, libreA: 0, bloqueA: Infinity, excl: [], t0: 0,
       memo: new Map(), memoSuite: new Map(), aPlan: null, advRef: null, advFixe: false, advHist: [], advVit: [0, 0], tVerif: -9, tAction: 0, tRetour: -9, tChemin: -9, detour: 0, tRien: null, attente: false, evenements: [], statut: 'prêt', garde: null, scoreFinal: null, echec: null,
-      margePlan: null, tGarde: null, tCoupe: -9, calculMs: 0, calculMax: 0, basculeFin: 0, bascule: null, tGeste: null, tRapproche: -9, tRevue: -9, tRepli: -9, tRevueRetour: -9, ose: false });
+      margePlan: null, tGarde: null, tCoupe: -9, calculMs: 0, calculMax: 0, basculeFin: 0, bascule: null, tGeste: null, tRapproche: -9, tRevue: -9, tRepli: -9, tRevueRetour: -9, ose: false, maison: null, tPile: null });
   }
   note(x, t) { this.evenements.push([Math.round((t - this.t0) * 100) / 100, x]); }
   demarrer(t) { this.etat = 'en_cours'; this.phase = 'calcul'; this.t0 = t; this.note('début de la partie', t); }
@@ -772,7 +797,7 @@ class Partie {
       let Q = this.recul.Q; const r = this.recul;
       if (r.u) { const [dx, dy] = versRobot(pose, Q[0], Q[1]), L = Math.max(0, dx * r.u[0] + dy * r.u[1]), [qx, qy] = versTable(pose, r.u[0] * L, r.u[1] * L); Q = [qx, qy, pose[2]]; }
       // Pile entière prise : rien ne reste derrière, le robot peut partir dans n'importe quelle direction.
-      return { pose: Q, prefixe: [pose, Q], recul: true, u: r.u, excl: r.excl, debut, direct: r.libre ? { pose, prefixe: [pose], excl: [], debut } : null };
+      return { pose: Q, prefixe: [pose, Q], recul: true, u: r.u, excl: r.excl, debut, libre: !!r.libre, direct: r.libre ? { pose, prefixe: [pose], excl: [], debut } : null };
     }
     if (this.cible && tr && c.etat(this.cible.n) === 'en_route') {
       const i = c.segment(), v = c.vitesse();
@@ -782,7 +807,7 @@ class Partie {
         // bord frotterait celle qui vient d'être posée juste à côté.
         const l = c.resteChemin(pose).slice(0, tr.nRecul - i + 1), s = c.sv.S[i];
         if (l.length === 2 && s && !s.rot) { const r = Math.max(0, s.L - ((pose[0] - s.p[0]) * s.ux + (pose[1] - s.p[1]) * s.uy)); l[1] = [pose[0] + r * s.ux, pose[1] + r * s.uy, pose[2]]; }
-        return { pose: l[l.length - 1], prefixe: l, recul: true, u: tr.uRecul, excl: tr.exclR, debut };
+        return { pose: l[l.length - 1], prefixe: l, recul: true, u: tr.uRecul, excl: tr.exclR, debut, libre: !!tr.libreR };
       }
       if (v > 30 && !this.enApproche()) {
         const d = v * 0.25 + v * v / (2 * DYN.frein) + 20;
@@ -815,7 +840,7 @@ class Partie {
     const ia = this.nominal.findIndex(b => this.faisable(b)), a = ia < 0 ? undefined : this.nominal[ia];
     this.aPlan = a;
     if (a && a.type === 'basculer' && this.basculerEnRoulant(t, dep, ia)) { this.tRien = null; this.devie = false; return; }
-    const tous = this.choix(t, D), patient = this.tRien !== null && t - this.tRien > PATIENCE, tresPatient = this.tRien !== null && t - this.tRien > PATIENCE_PERTE;
+    const tous = this.choix(t, D), att = this.attendu(t), patient = att > PATIENCE, tresPatient = att > PATIENCE_PERTE;
     const meme = c => a && c.a.type === a.type && c.a.e === a.e && c.a.cible === a.cible && c.a.pierre === a.pierre;
     // Les actions du plan passent avant les autres, dans l'ordre du plan : chaque pile garde la zone prévue pour elle
     // (les piles avant des côtés d'abord, sans quoi la came ne pourrait plus faire son quart de tour).
@@ -854,7 +879,7 @@ class Partie {
         let liste = [...l, ...reste.slice(0, 6)].filter(c => c.a.type === 'poser');
         liste = tresPatient ? liste.map((c, i) => [c.gain - pl(c), i, c]).sort((x, y) => y[0] - x[0] || x[1] - y[1]).map(x => x[2]) : liste.filter(c => c.gain >= pl(c));
         for (const c of liste) if (this.essayer(t, dep, c.a)) {
-          this.note(`rien d'autre à faire depuis ${c.gain >= pl(c) ? PATIENCE : PATIENCE_PERTE} s : je pose quand même ce que je peux`, t);
+          this.note("rien d'autre à faire : je pose quand même ce que je peux", t);
           this.tRien = null; this.devie = true; this.dejaDevie = true; return;
         }
       } finally { this.ose = false; }
@@ -867,14 +892,25 @@ class Partie {
     // finira par bouger). Sur place seulement s'il n'y a nulle part où avancer ; à la maison après 8 s.
     if (this.tRien === null) this.tRien = t;
     if (this.a && this.a.rapproche && this.cible && this.cond.etat(this.cible.n) === 'en_route') { this.phase = 'trajet'; return; }
-    if (adv && this.seRapprocher(t, dep, [a, ...l.map(c => c.a)].filter(Boolean))) return;
-    if (!chezSoi && t - this.tRien > 8 && t - this.tRetour > 1) { this.tRetour = t; if (this.essayer(t, dep, { ...RETOUR, titre: "Rien de possible : j'attends dans la salle du trône" })) return; }
+    // Une fois rentré attendre, le robot ne repart se rapprocher que si l'adversaire a bougé depuis
+    // (sinon il ferait la navette entre la maison et l'adversaire jusqu'à la fin).
+    const rentre = !!adv && !!this.advRef && this.maison === this.advRef.t;
+    if (adv && !rentre && this.seRapprocher(t, dep, [a, ...l.map(c => c.a)].filter(Boolean))) return;
+    if (!chezSoi && t - this.tRien > 8 && t - this.tRetour > 1) {
+      this.tRetour = t;
+      if (this.essayer(t, dep, { ...RETOUR, titre: "Rien de possible : j'attends dans la salle du trône" })) { this.maison = this.advRef ? this.advRef.t : null; return; }
+    }
     if (!immobile) {                               // finir le recul, ou s'arrêter au point prévu
       // L'adversaire barre ce bout de chemin : le robot s'arrête où il est, et ne recalcule rien tant que rien ne change.
       if (adv && this.barre(dep.prefixe)) {
-        if (dep.recul && !this.recul) this.recul = { Q: D, u: dep.u, excl: dep.excl || [] };
+        if (dep.recul && !this.recul) this.recul = { Q: D, u: dep.u, excl: dep.excl || [], libre: !!dep.libre };
         this.cond.arreter(); this.cible = null;
         if (this.cond.vitesse() >= 30) { this.phase = 'freinage'; return; }
+        // Pile entière prise : rien n'oblige à finir ce recul. On y repense tout de suite, d'ici, dans une autre direction.
+        if (dep.libre && !dep.direct) return;
+        // Il est collé au robot (venu contre lui pendant un geste) : s'écarter, sans rien toucher, plutôt que
+        // d'attendre qu'il parte. Vu au banc : un adversaire resté là 89 s, et 0 point.
+        if (this.degager(t, pose, m.marges.arret_adversaire + 3)) return;
         if (!this.attente) { this.attente = true; this.note("l'adversaire barre mon recul : j'attends qu'il bouge", t); }
         this.statut = "L'adversaire barre mon recul : j'attends qu'il bouge";
         this.echec = [sig, this.revoir(t)]; this.phase = 'attente'; this.tAction = t + 0.5; return;
@@ -888,7 +924,16 @@ class Partie {
     this.echec = [sig, this.revoir(t)]; this.phase = 'attente'; this.tAction = t + 0.5;
   }
   /* Rien n'est possible : quand y repenser si rien ne change ? Dans 5 s, ou dès que la patience permet autre chose. */
-  revoir(t) { const x = [PATIENCE, PATIENCE_PERTE].map(p => this.tRien + p + 0.1).find(x => x > t + 0.4); return Math.min(t + 5, x === undefined ? Infinity : x); }
+  revoir(t) { const t0 = t - this.attendu(t), x = [PATIENCE, PATIENCE_PERTE].map(p => t0 + p + 0.1).find(x => x > t + 0.4); return Math.min(t + 5, x === undefined ? Infinity : x); }
+  /* Depuis combien de temps rien ne bouge : depuis que le robot n'a plus rien à faire, ou depuis que
+     l'adversaire est immobile si c'est plus ancien. Un adversaire arrêté depuis longtemps (en panne,
+     garé) ne repartira sans doute pas : inutile de l'attendre encore. Sans adversaire : 0 tant que le
+     robot a quelque chose à faire. */
+  attendu(t) {
+    const r = this.monde.adversaire ? this.advRef : null;
+    if (this.tRien === null) return r ? t - r.t : 0;
+    return t - (r ? Math.min(this.tRien, r.t) : this.tRien);
+  }
   /* L'adversaire (là où il est, ou là où il sera dans 0,5 s) touche-t-il ce bout de chemin ? */
   barre(l) {
     const m = this.monde, advs = this.planif.advs().map(r => gonfle(r, m.marges.arret_adversaire + 3)), parts = m.empreinteRobot();
@@ -900,16 +945,16 @@ class Partie {
   }
   /* L'adversaire est à moins de la marge d'arrêt : reculer de 16 cm dans la direction qui s'en
      éloigne le mieux sans rien toucher. Sans cela, aucun chemin ne peut partir d'ici. */
-  degager(t, pose) {
+  degager(t, pose, seuil = this.monde.marges.arret_adversaire) {
     const m = this.monde, adv = m.adversaire, ecart = q => Math.min(...m.empreinte(q).map(r => distanceRects(r, adv)));
     const d = ecart(pose);
-    if (d >= m.marges.arret_adversaire) return false;
+    if (d >= seuil) return false;
     const base = deg(Math.atan2(pose[1] - adv.cy, pose[0] - adv.cx));
     this.planif.lire(m);
     for (const da of [0, 30, -30, 60, -60, 90, -90]) {
       const q = [pose[0] + 160 * Math.cos(rad(base + da)), pose[1] + 160 * Math.sin(rad(base + da)), pose[2]];
       if (q[0] < BORD || q[0] > TX - BORD || q[1] < BORD || q[1] > TY - BORD || ecart(q) < d + 30) continue;
-      if (!this.planif.troncon(pose, q, MARGE_ETROITE, [], null, [0, null, 30])) continue;
+      if (!this.planif.troncon(pose, q, MARGE_ETROITE, [], null, [0, null, 30, this.planif.bordDepart(pose)])) continue;
       this.lancer(t, { type: 'degager', e: null, cible: null, pierre: null, titre: "Je m'écarte de l'adversaire" });
       this.plan = { P: q, Q: q, ids: [], type: 'degager' }; this.margePlan = null;
       this.note("l'adversaire est collé à moi : je m'écarte", t);
@@ -1194,12 +1239,14 @@ class Partie {
     m.basculer('avant');
     // L'action suivante du plan, une fois la came tournée : une pierre de la came à poser.
     const suivante = this.nominal.slice(ia + 1).find(b => this.faisable(b));
+    const prevue = this.aPlan; this.aPlan = suivante || prevue;
     if (suivante && suivante.type === 'poser' && suivante.e === 'avant' && this.essayer(t, dep, suivante, verif)) {
       this.nominal.splice(ia, 1); this.bascule = { d0, L: longueur(this.cond.resteChemin(this.cond.pose)) }; this.basculeFin = Infinity;
       this.note('Quart de tour de la came, en roulant', t);
       return true;
     }
     for (const [p, debout, rel, niveau] of avant) { p.debout = debout; p.rel = rel; p.niveau = niveau; }
+    this.aPlan = prevue;
     return false;
   }
   /* Cherche un chemin vers cette action et la lance. Faux si c'est impossible maintenant. */
@@ -1210,30 +1257,37 @@ class Partie {
     if (!ok.length) return false;
     // Écart à l'adversaire sur le chemin : la marge prévue si ça passe, sinon la marge d'arrêt + 2 mm.
     const ici = adv ? Math.min(...m.empreinte(pose).map(r => distanceRects(r, adv))) : 0;
+    // Tant que le robot suit le plan prévu, ses poses sont les bonnes : inutile de vérifier qu'il en ressort.
+    const sortie = a.type === 'poser' && (this.dejaDevie || this.aPlan !== a), refus = [];
     for (const g of adv ? [ma.adversaire, ma.arret_adversaire + 2] : [null]) {
       const marge = g === null ? null : Math.min(g, Math.max(ma.arret_adversaire, ici - 10));
       this.planif.lire(m);
       // Le geste lui-même (dernière ligne droite) ne doit pas frôler l'adversaire.
-      const bons = marge === null ? ok : ok.filter(o => this.planif.troncon(o.Q, o.P, 0, o.ex || [], ma.arret_adversaire, null));
-      let r = null, etroit = false;
-      if (bons.length && dep.direct) {             // d'abord sans reculer
-        r = this.planif.planifier(m, dep.direct.pose, bons.map(o => o.Q), { margeAdv: marge, fluide: true });
-        if (r) dep = dep.direct;
+      let bons = (marge === null ? ok : ok.filter(o => this.planif.troncon(o.Q, o.P, 0, o.ex || [], ma.arret_adversaire, null) && !(a.type === 'prendre' && this.pileGenee(m, o.ids)))).filter(o => !refus.includes(o));
+      while (bons.length && refus.length < 3) {
+        let r = null, etroit = false, d = dep;
+        if (dep.direct) {                            // d'abord sans reculer
+          r = this.planif.planifier(m, dep.direct.pose, bons.map(o => o.Q), { margeAdv: marge, fluide: true });
+          if (r) d = dep.direct;
+        }
+        if (!r) {
+          r = this.planif.planifier(m, pose, bons.map(o => o.Q), { margeAdv: marge, fluide: true });
+          if (!r) { r = this.planif.planifier(m, pose, bons.map(o => o.Q), { marge: MARGE_ETROITE, margeAdv: marge, fluide: true }); etroit = !!r; }
+        }
+        if (!r) break;
+        const methode = this.planif.info.methode, o = bons[r.indice];
+        if (a.type === 'prendre' && !this.pourraDeposer(a, o, this.aPlan !== a || (this.dejaDevie && !COTES.includes(a.e)))) return false;
+        // Une pose où le robot s'enfermerait : la même zone se pose peut-être par un autre côté.
+        if (a.type === 'poser' && ((sortie && !this.pourraSortir(a, o)) || (!this.ose && !this.pourraRentrer(a, o)))) {
+          refus.push(o); bons = bons.filter(x => x !== o); this.planif.lire(m); continue;
+        }
+        if (verif && !verif([...d.prefixe, ...r.chemin, o.P])) return false;
+        this.lancer(t, a); this.margePlan = marge; this.margePierres = etroit ? MARGE_ETROITE : ma.planification;
+        this.plan = { ...o, type: a.type };
+        this.partir(t, d, r.chemin, o.P === o.Q ? null : o.P, o.ex || []);
+        this.note(`${a.titre} (${methode}${etroit ? ', passage étroit' : ''}, ${Math.round(longueur(r.chemin))} mm)`, t);
+        return true;
       }
-      if (bons.length && !r) {
-        r = this.planif.planifier(m, pose, bons.map(o => o.Q), { margeAdv: marge, fluide: true });
-        if (!r) { r = this.planif.planifier(m, pose, bons.map(o => o.Q), { marge: MARGE_ETROITE, margeAdv: marge, fluide: true }); etroit = !!r; }
-      }
-      if (!r) continue;
-      const methode = this.planif.info.methode, o = bons[r.indice];
-      if (a.type === 'prendre' && !this.pourraDeposer(a, o, this.aPlan !== a || (this.dejaDevie && !COTES.includes(a.e)))) return false;
-      if (a.type === 'poser' && !this.ose && !this.pourraRentrer(a, o)) return false;
-      if (verif && !verif([...dep.prefixe, ...r.chemin, o.P])) return false;
-      this.lancer(t, a); this.margePlan = marge; this.margePierres = etroit ? MARGE_ETROITE : ma.planification;
-      this.plan = { ...o, type: a.type };
-      this.partir(t, dep, r.chemin, o.P === o.Q ? null : o.P, o.ex || []);
-      this.note(`${a.titre} (${methode}${etroit ? ', passage étroit' : ''}, ${Math.round(longueur(r.chemin))} mm)`, t);
-      return true;
     }
     return false;
   }
@@ -1247,7 +1301,7 @@ class Partie {
     const nRecul = dep.recul ? tout.length - 1 : 0;
     chemin.forEach(pousser);
     const n0 = tout.length; if (P) pousser(P);
-    this.trajet = { n: tout.length - 1, nRecul, uRecul: dep.recul ? dep.u : null, approche: tout.length > n0 && tout.length > 1, exclR: dep.excl || [], exclA: exclA || [] };
+    this.trajet = { n: tout.length - 1, nRecul, uRecul: dep.recul ? dep.u : null, approche: tout.length > n0 && tout.length > 1, exclR: dep.excl || [], exclA: exclA || [], libreR: !!(dep.recul && dep.libre) };
     const tol = P ? TOL_ACTION : this.a && (this.a.type === 'attendre' || this.a.type === 'degager') ? TOL_PASSAGE : TOL_ARRIVEE;
     const m = this.monde; this.planif.lire(m);
     const ecarts = this.planif.virages(tout, this.margePierres === undefined ? m.marges.planification : this.margePierres, m.adversaire ? m.marges.arret_adversaire : null);
@@ -1299,7 +1353,26 @@ class Partie {
     const buts = this.poses(m2, RETOUR).map(x => x.Q);
     return buts.length > 0 && !!this.planif.planifier(m2, R, buts, { margeAdv: m.marges.arret_adversaire + 2 });
   }
-  lancer(t, a) { this.a = a; this.statut = a.titre; this.echec = null; this.attente = false; this.excl = []; this.tGarde = null; this.garde = null; this.margePierres = undefined; this.tGeste = null; }
+  /* Après cette pose, le robot ne doit pas s'être enfermé lui-même : de son point de recul, avec ce
+     qui lui reste à bord, il doit pouvoir rejoindre la salle du trône, ou l'endroit d'une des poses
+     qui restent au plan. L'adversaire ne compte pas ici : lui finira par bouger, nos pierres non.
+     (Vu en simulation : une tour du fond posée depuis le coin de la table, et la pierre encore sur
+     la came ne passait plus à côté d'elle. Le robot restait là jusqu'à la fin.) */
+  pourraSortir(a, o) {
+    const m = this.monde, R = o.R || o.Q, m2 = m.copie(); this.deposer(m2, a, o);
+    if (this.chezSoi(R)) return true;
+    const buts = this.poses(m2, RETOUR).map(x => x.Q);
+    for (const b of planApres(this.nominal, a)) if (b.type === 'poser' && this.faisable(b, m2)) for (const x of this.poses(m2, b)) buts.push(x.Q);
+    if (!buts.length) return true;
+    return !!(this.planif.planifier(m2, R, buts) || this.planif.planifier(m2, R, buts, { marge: MARGE_ETROITE }));
+  }
+  lancer(t, a) { this.a = a; this.statut = a.titre; this.echec = null; this.attente = false; this.excl = []; this.tGarde = null; this.garde = null; this.margePierres = undefined; this.tGeste = null; this.tPile = null; }
+  /* L'adversaire est-il à moins de la marge d'arrêt des pierres de cette pile ? Y mettre la pince, ce
+     serait le toucher : la pile, une fois prise, fait partie du robot. */
+  pileGenee(m, ids) {
+    const adv = m.adversaire; if (!adv) return false;
+    return m.obstacles().some(o => o.ids.some(i => ids.includes(i)) && distanceRects(o.r, adv) < m.marges.arret_adversaire);
+  }
   approche(m, a, P, ex) {
     if (a.type !== 'prendre' && a.type !== 'poser') return P;
     // De côté (piles de mur) : 100 mm suffisent. De face (came, linteau) : 200 mm, car les pierres
@@ -1308,7 +1381,9 @@ class Partie {
     for (const f of a.pierre === 'linteau' ? [0.4, 0.5, 0.75, 1] : face ? [1, 0.75, 0.65] : [1, 1.5, 2, 0.75, 0.5]) {
       const [x, y] = versTable(P, ux * d * f, uy * d * f), Q = [x, y, P[2]];
       if (m.collisions(Q, m.marges.planification, [], null).length) continue;
-      if (this.planif.troncon(Q, P, 0, ex, null, null)) return Q;
+      // Pour poser : la pile qu'il pose peut toucher ses voisines (les zones se touchent), mais le corps du robot
+      // garde 10 mm avec les pierres déjà sur la table : sa position n'est connue qu'à 5 ou 10 mm près.
+      if (this.planif.troncon(Q, P, 0, ex, null, null) && (a.type !== 'poser' || m.corpsLibre(Q, P, MARGE_ETROITE, ex))) return Q;
     }
     return null;
   }
@@ -1347,7 +1422,7 @@ class Partie {
       if (t - this.tGarde > 1) {                   // arrêté par la garde depuis 1 s : faire autre chose (en reculant d'abord si le geste était commencé)
         const tr = this.trajet, i = this.cond.segment(), l = this.cond.resteChemin(pose);
         if (approche) this.recul = { Q: this.plan.Q, u: unitaire(versRobot(this.plan.P, this.plan.Q[0], this.plan.Q[1])), excl: tr.exclA };
-        else if (i < tr.nRecul) this.recul = { Q: l[tr.nRecul - i], u: tr.uRecul, excl: tr.exclR };
+        else if (i < tr.nRecul) this.recul = { Q: l[tr.nRecul - i], u: tr.uRecul, excl: tr.exclR, libre: tr.libreR };
         this.cond.arreter(); this.cible = null; this.tGarde = null; this.garde = null; this.phase = 'freinage'; return;
       }
     } else { this.tGarde = null; if (e === 'en_route' && a) this.statut = a.titre; }
@@ -1356,7 +1431,22 @@ class Partie {
     if (e !== 'arrive') return;
     if (t < this.basculeFin) return;                 // le quart de tour de la came n'est pas fini
     if (a.type === 'basculer') { this.monde.basculer(a.e); this.note(a.titre, t); this.phase = 'action'; this.tAction = t + T_BASCULE; this.plan = { type: 'basculer' }; return; }
+    // Arrivé à sa place mais pas encore arrêté (position vue en avance sur la vraie : il freine encore) :
+    // les pierres ne sont prises ou lâchées que robot arrêté, sinon il pousserait celles qu'il vient de lâcher.
+    if ((a.type === 'prendre' || a.type === 'poser') && this.cond.vitesse() > GESTE_ARRET) return;
+    if (a.type === 'prendre' && this.pileGenee(this.monde, this.plan.ids)) {
+      // L'adversaire est venu contre la pile pendant l'approche : pas de geste tant qu'il est là ; après 1 s, autre chose.
+      this.statut = `${a.titre} : l'adversaire est contre cette pile`; this.tGeste = null;
+      if (this.tPile === null) this.tPile = t;
+      if (t - this.tPile > 1) {
+        this.note(`l'adversaire est contre la pile de « ${a.titre} » : je fais autre chose`, t);
+        if (this.plan.Q !== this.plan.P) this.recul = { Q: this.plan.Q, u: unitaire(versRobot(this.plan.P, this.plan.Q[0], this.plan.Q[1])), excl: this.trajet.exclA };
+        this.cible = null; this.tPile = null; this.phase = 'calcul';
+      }
+      return;
+    }
     if (a.type === 'prendre' || a.type === 'poser') {
+      this.tPile = null;
       this.phase = 'action'; this.tAction = Math.max(t + T_CONTACT, (this.tGeste === null ? t : this.tGeste) + T_ACTION);
       if (a.type === 'prendre') {
         this.monde.prendre(a.e, this.plan.ids, pose);

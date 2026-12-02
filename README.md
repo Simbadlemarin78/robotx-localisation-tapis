@@ -191,9 +191,9 @@ adverse** sont **virtuels** : ils n'existent que dans le programme et sur la
 carte de la page de pilotage, comme dans un simulateur. Le robot part de sa
 salle du trône, va se placer devant les carrières, « prend » les piles (elles
 se collent à lui sur la carte) et les transporte jusqu'au château, comme dans
-la vidéo « Camelot, came et canon » (voyage 1 : la came prend une carrière du
-centre, 2 piles de chaque côté, murs B1 B2, quart de tour de la came, tours
-T1 T2, murs en diagonale D1 D2, tour T3, retour : 50 + 10 points).
+la vidéo « Camelot, came et canon ». Seul sur la table, il construit tout le
+château en deux voyages (4 murs, 4 tours, la porte : 79 points) et rentre
+(10 points) : 89 points en 89,7 s en simulation.
 
 Règles :
 - une pierre est un obstacle infranchissable ; une pierre portée fait partie
@@ -205,14 +205,15 @@ Règles :
 
 Comment le robot s'y prend : pour chaque action, il calcule les poses
 possibles (souvent 2, ou 8 pour une tour), garde celles où rien ne se touche,
-cherche le chemin le plus court (A* en x, y, cap ; translations et rotations
-sur place seulement, ce que la base mecanum fait exactement), arrive en ligne
-droite sur les 200 derniers mm, prend ou pose, et recule. Une **garde**
-vérifie chaque consigne 50 fois par seconde avant de l'envoyer à l'Arduino :
-si le robot allait toucher une pierre ou s'approcher à moins de 50 mm de
-l'adversaire, il freine (évitement). Si l'adversaire coupe le chemin, le
-robot en cherche un autre ; s'il bloque l'action, le robot fait d'abord
-l'action suivante possible, sinon il attend (et abandonne l'action au bout de 30 s).
+cherche le chemin le plus court (A* en x, y, cap), le suit en entier sans
+s'arrêter dans les coins (il tourne en roulant), arrive en ligne droite sur les
+100 ou 200 derniers mm, prend ou pose, et repart. Une **garde** vérifie chaque
+consigne 50 fois par seconde avant de l'envoyer à l'Arduino : si le robot
+allait toucher une pierre ou s'approcher à moins de 30 mm de l'adversaire, il
+freine (évitement). Si l'adversaire coupe le chemin, le robot en cherche un
+autre ; s'il bloque l'action, le robot fait une autre action de son plan ;
+si rien n'est possible, il se rapproche, puis rentre attendre dans sa salle du
+trône. Le détail des règles : [jeu/README.md](jeu/README.md).
 
 [PC] Sans robot (caméras et robot simulés), puis http://localhost:8000 :
 ```
@@ -240,8 +241,8 @@ sur la carte envoie le robot en contournant les pierres. À la fin,
 | `jeu/table2027.py` | plan de la table 2027 : carrières, zones de construction, salles du trône |
 | `jeu/monde.py` | pierres, hitbox du robot et de ses piles, adversaire, score |
 | `jeu/planificateur.py` | chemins sans collision du robot chargé (A* en x, y, cap) |
-| `jeu/strategie.py` | le voyage 1 de la vidéo, poses de prise et de pose |
-| `jeu/partie.py` | déroulement du match, évitement, garde ; pilote parfait pour les essais |
+| `jeu/strategie.py` | le plan du match (château complet en 2 voyages), poses de prise et de pose |
+| `jeu/partie.py` | déroulement du match, choix de l'action suivante, évitement, garde ; pilote simulé pour les essais |
 | `scripts/simuler_partie.py` | partie en accéléré sans caméra, image du résultat |
 | `config/jeu.json` | dimensions du robot et de l'adversaire, marges |
 
