@@ -57,6 +57,15 @@ def _rad(a):
     return a * math.pi / 180
 
 
+def _q10(x):
+    """Arrondi au 1/1024 de mm. Les coûts de la recherche de chemin sont des
+    multiples de 1/1024 mm : leurs sommes sont exactes, quel que soit l’ordre
+    des additions. Deux chemins de même longueur ont alors exactement le même
+    coût, et le choix entre eux ne dépend plus du dernier chiffre d’un calcul
+    (le simulateur, le PC et le Pi trouvent le même chemin)."""
+    return math.floor(x * 1024.0 + 0.5) / 1024.0
+
+
 class Chemin(list):
     """Liste de poses (x, y, cap) : chaque tronçon est une translation ou une rotation."""
 
@@ -471,7 +480,7 @@ class Planificateur:
         zones_but = {zones[s] for s in cases_but}
 
         h_dist = self._distances(libre, cases_but)
-        rot = self.poids_rot * _rad(self.pas)
+        rot = _q10(self.poids_rot * (self.pas * math.pi / 180.0))
         # Les cases d'arrivée peuvent être à un cran (7,5°) du cap demandé.
         h_rot = [max(0.0, min(min(abs(k - kb), nk - abs(k - kb)) for _, _, kb in etats_buts) * rot - rot)
                  for k in range(nk)]
@@ -491,7 +500,7 @@ class Planificateur:
             for (j, i, k), ok in zip(essais, libres):
                 if ok:
                     p, s = self._pose(j, i, k), idx(j, i, k)
-                    c = math.hypot(p[0] - depart[0], p[1] - depart[1]) + self._cout_rot(depart[2], p[2])
+                    c = _q10(math.hypot(p[0] - depart[0], p[1] - depart[1]) + self._cout_rot(depart[2], p[2]))
                     if c < g.get(s, 1e18):
                         g[s], parent[s] = c, None
                         heapq.heappush(tas, (c + self.surcout * h(j, i, k), c, s))
@@ -501,7 +510,7 @@ class Planificateur:
             info["methode"] = "départ bloqué"
             return None
         res = self.res
-        diag = res * math.sqrt(2)
+        diag = _q10(res * math.sqrt(2))
         # Une case libre n'est jamais au bord de la grille (le centre du robot reste à 150 mm des bords) :
         # ses 8 voisines existent toujours. Pas en diagonale entre deux cases occupées.
         droits = ((1, res), (-1, res), (nx, res), (-nx, res))
@@ -801,7 +810,7 @@ class Planificateur:
                 dist[c] = 0.0
                 tas.append((0.0, c))
         heapq.heapify(tas)
-        diag = self.res * math.sqrt(2)
+        diag = _q10(self.res * math.sqrt(2))
         voisins = [(dj, di, diag if dj and di else self.res)
                    for dj in (-1, 0, 1) for di in (-1, 0, 1) if dj or di]
         while tas:

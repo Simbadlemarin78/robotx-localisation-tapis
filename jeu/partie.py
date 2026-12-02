@@ -85,6 +85,10 @@ ENTREE_PORTE, MARGE_PORTE = 540.0, 8.0
 MARGE_ETROITE = 10.0           # mm : écart aux pierres dans un passage étroit (porte du château)
 ADV_FIXE_S = 2.0               # adversaire immobile depuis ce temps : obstacle durable
 PATIENCE_S = 5.0               # sans rien d'autre de possible : accepter une action qui fait perdre des points
+PATIENCE_PERTE_S = 12.0        # ... et une pose qui en coûte plus qu'elle n'en rapporte (le plan a ~10 s d'avance)
+# Durées comptées quand le robot déroule la suite du plan dans sa tête (s) : prendre, poser, quart de
+# tour sur place ou ailleurs, et ce qu'il garde pour rentrer.
+D_PRENDRE, D_POSER, D_BASCULE, D_BASCULE_AILLEURS, D_RETOUR = 4.0, 5.5, 0.5, 5.0, 3.0
 INF = math.inf
 
 
@@ -114,6 +118,24 @@ def _depart(pose, prefixe, debut, recul=False, u=None, excl=(), direct=None):
             "direct": direct}
 
 
+def plan_apres(plan, a):
+    """Le plan sans l'action qui vient d'être faite. Une prise remplace aussi
+    ce que le plan prévoyait encore, avant elle, pour cet emplacement (les
+    poses et le quart de tour du chargement précédent)."""
+    i = next((j for j, b in enumerate(plan) if b.meme(a)), -1)
+    if i < 0 and a.type == "prendre":
+        i = next((j for j, b in enumerate(plan) if b.type == "prendre" and b.emplacement == a.emplacement), -1)
+    if i < 0:
+        return plan
+    return [b for j, b in enumerate(plan)
+            if j != i and not (a.type == "prendre" and j < i and b.emplacement == a.emplacement and b.type != "prendre")]
+
+
+def interieur(couleur, pose):
+    """Le robot (son centre) est-il dans la cour du château ?"""
+    return (pose[0] if couleur == "jaune" else T.TABLE_X - pose[0]) < 850.0 and 500.0 < pose[1] < 1500.0
+
+
 class Partie:
     def __init__(self, conducteur, couleur="jaune", config=None, duree_match=DUREE_MATCH_S, actions=None,
                  journal=None):
@@ -137,6 +159,8 @@ class Partie:
         self.etat = "pret"                 # pret | en_cours | pause | finie
         self.mode = None                   # match | clic
         self.nominal = []                  # le plan prévu : actions qui restent
+        self.a_plan = None                 # la première action faisable du plan, à la dernière décision
+        self.memo_suite = {}               # suites du plan déjà déroulées (par état des pierres)
         self.a = None                      # action en cours
         self.devie = False                 # l'action en cours n'est pas celle du plan prévu
         self.deja_devie = False            # le robot a quitté le plan prévu au moins une fois
@@ -621,13 +645,16 @@ class Partie:
                     return
         # Le plan prévu d'abord, sauf s'il fait perdre des points (une pile posée peut condamner
         # une zone) ; sinon la meilleure autre action. Celles qui coûtent : après 5 s sans rien d'autre.
-        while self.nominal and not self._faisable(m, self.nominal[0]):
-            self.nominal.pop(0)
-        a = self.nominal[0] if self.nominal else None
-        if a is not None and a.type == "basculer" and len(self.nominal) > 1 and self._basculer_en_roulant(t, pose, dep, m):
+        # Le plan reste entier : on y prend la première action faisable maintenant. Une action pas encore
+        # possible (le quart de tour tant qu'une pile avant est à bord) attend son tour, elle n'est pas oubliée.
+        ia = next((i for i, b in enumerate(self.nominal) if self._faisable(m, b)), -1)
+        a = self.nominal[ia] if ia >= 0 else None
+        self.a_plan = a
+        if a is not None and a.type == "basculer" and self._basculer_en_roulant(t, pose, dep, m, ia):
             self.t_rien, self.devie = None, False
             return
         patient = self.t_rien is not None and t - self.t_rien > PATIENCE_S
+        tres_patient = self.t_rien is not None and t - self.t_rien > PATIENCE_PERTE_S
         calcule = {}
 
         def tous():
@@ -654,20 +681,39 @@ class Partie:
         verifier = a is not None and a.type == "poser" and self.deja_devie
         temps = a is None or a.type != "prendre" or self.reste(t) > T_GESTE + T_POSE * (len(m.portees()) / 3 + 1)
 
+        # Ce qu'une pose coûterait : ce que _choix a vu (une zone condamnée pour ce qui est à bord), et ce
+        # que la suite du plan y perdrait (pl : calculé seulement pour les poses que le robot veut essayer).
+        def pl(x):
+            if "pl" not in x:
+                x["pl"] = self._perte_plan(x, D, t, m) if x["a"].type == "poser" else 0
+            return x["pl"]
+
+        def pp(x):
+            return max(x["perte"], pl(x))
+
         def prevu(sans_perte):
             if a is None or not temps:
                 return False
             if verifier:
                 nom = next((x for x in tous() if a.meme(x["a"])), None)
-                if nom is None or not (nom["perte"] == 0 if sans_perte else nom["gain"] > nom["perte"]):
+                if nom is None or not (pp(nom) == 0 if sans_perte else nom["gain"] > pp(nom)):
                     return False
             return self._essayer(t, dep, m, a)
 
+        # Avant de repartir chercher des pierres : poser la pile de côté que le plan ne prévoit plus nulle
+        # part (sa zone est prise). Chargé d'elle, le robot ne passerait plus la porte du château.
+        if a is not None and a.type == "prendre":
+            orph = self._orphelines(m, self.nominal)
+            for x in (liste() if orph else ()):
+                if x["a"].type == "poser" and x["a"].emplacement in orph and pp(x) == 0 \
+                        and self._essayer(t, dep, m, x["a"]):
+                    self.t_rien, self.devie, self.deja_devie = None, True, True
+                    return
         if prevu(True):
             self.t_rien, self.devie = None, False
             return
         for x in liste():
-            if x["perte"] == 0 and self._essayer(t, dep, m, x["a"]):
+            if pp(x) == 0 and self._essayer(t, dep, m, x["a"]):
                 if a is not None and not self.devie:
                     self.note(f"« {a.titre} » ne passe pas maintenant : je fais autre chose", t)
                 self.t_rien, self.devie, self.deja_devie = None, True, True
@@ -677,7 +723,7 @@ class Partie:
                 self.t_rien, self.devie = None, False
                 return
             for x in liste():
-                if x["perte"] > 0 and self._essayer(t, dep, m, x["a"]):
+                if pp(x) > 0 and x["gain"] > pp(x) and self._essayer(t, dep, m, x["a"]):
                     self.t_rien, self.devie, self.deja_devie = None, True, True
                     return
             # Toujours rien : poser quand même ce qui peut l'être, même si cela condamne une autre zone ou si
@@ -687,9 +733,18 @@ class Partie:
             try:
                 autres = sorted((x for x in tous() if x["gain"] > 0 and not any(x is y for y in liste())),
                                 key=lambda x: -(x["gain"] - x["perte"]))
-                for x in liste() + autres:
-                    if x["a"].type == "poser" and self._essayer(t, dep, m, x["a"]):
-                        self.note("rien d'autre à faire depuis 5 s : je pose quand même ce que je peux", t)
+                # Une pose qui ferait perdre à la suite du plan plus qu'elle ne rapporte (une tour du fond
+                # condamnée, c'est aussi la porte perdue) : seulement après 12 s, la moins chère d'abord.
+                poses = [x for x in liste() + autres[:6] if x["a"].type == "poser"]
+                if tres_patient:
+                    poses = [x for _, _, x in sorted(((-(x["gain"] - pl(x)), i, x) for i, x in enumerate(poses)),
+                                                     key=lambda e: e[:2])]
+                else:
+                    poses = [x for x in poses if x["gain"] >= pl(x)]
+                for x in poses:
+                    if self._essayer(t, dep, m, x["a"]):
+                        depuis = PATIENCE_S if x["gain"] >= pl(x) else PATIENCE_PERTE_S
+                        self.note(f"rien d'autre à faire depuis {depuis:.0f} s : je pose quand même ce que je peux", t)
                         self.t_rien, self.devie, self.deja_devie = None, True, True
                         return
             finally:
@@ -737,7 +792,7 @@ class Partie:
                         self.attente_notee = True
                         self.note("l'adversaire barre mon recul : j'attends qu'il bouge", t)
                     self.statut = "L'adversaire barre mon recul : j'attends qu'il bouge"
-                    self.echec = (sig, t + 5.0)
+                    self.echec = (sig, self._revoir(t))
                     self.phase, self.t_action = "attente", t + REESSAI_S
                     return
                 self.t_repli = t
@@ -749,8 +804,14 @@ class Partie:
                 self.attente_notee = True
                 self.note("aucune action possible : j'attends que l'adversaire bouge", t)
             self.statut = "Aucune action possible : j'attends que l'adversaire bouge"
-            self.echec = (sig, t + 5.0)
+            self.echec = (sig, self._revoir(t))
             self.phase, self.t_action = "attente", t + REESSAI_S
+
+    def _revoir(self, t):
+        """Rien n'est possible : quand y repenser si rien ne change ? Dans 5 s,
+        ou dès que la patience permet autre chose."""
+        x = next((x for x in (self.t_rien + PATIENCE_S + 0.1, self.t_rien + PATIENCE_PERTE_S + 0.1) if x > t + 0.4), INF)
+        return min(t + 5.0, x)
 
     def _barre(self, m, l):
         """L'adversaire (là où il est, ou là où il sera dans 0,5 s) touche-t-il ce bout de chemin ?"""
@@ -948,15 +1009,17 @@ class Partie:
                         return False
         return charge
 
-    def _potentiel(self, m, table=None, k=None):
+    def _potentiel(self, m, table=None, k=None, came=True, adv=True):
         """Points que le robot peut encore marquer avec ce qu'il porte, une seule
         chose par zone : chaque pile de côté dans une zone de mur (pas la
         porte, réservée à la fin), chaque pierre de la came sur une tour, à
         condition que les piles avant puissent partir (sinon la came ne peut
         pas tourner). Chaque chose est regardée seule : c'est un maximum.
         table, k : `m` est le monde après la pose candidate numéro k de cette
-        table (_ApresPose), qui donne la réponse sans tout recalculer."""
-        cle = ("potentiel", m.signature(), None if not self.adv_fixe or m.adversaire is None else m.adversaire.cle())
+        table (_ApresPose), qui donne la réponse sans tout recalculer.
+        came, adv : faux pour ne compter ni la came, ni l'adversaire garé."""
+        cle = ("potentiel", m.signature(), None if not self.adv_fixe or m.adversaire is None else m.adversaire.cle(),
+               came, adv)
         if cle in self.memo:
             return self.memo[cle]
         murs_l, tours_l = self._zones_libres(m)
@@ -978,7 +1041,7 @@ class Partie:
             if e not in seuls:
                 seuls[e] = self._seul(m, e)
             parts = seuls[e].empreinte_robot()
-            return any(not self._empeche(seuls[e], parts, o) for o in self._poses(seuls[e], a))
+            return any(not adv or not self._empeche(seuls[e], parts, o) for o in self._poses(seuls[e], a))
 
         for e in COTES:
             if m.emplacement_vide(e):
@@ -987,13 +1050,171 @@ class Partie:
             piles.append(zones)
             if e.endswith("avant"):
                 devant.append(zones)
-        if m.portees("avant") and couplage(devant) == len(devant):
-            came = seul("avant").portees("avant")
+        if came and m.portees("avant") and couplage(devant) == len(devant):
+            debout = seul("avant").portees("avant")
             for c in COTES_CAME:
-                if pierre_came(came, c) is not None:
+                if pierre_came(debout, c) is not None:
                     pierres.append([z for z in tours_l if ok("avant", Action("poser", "avant", z, pierre=c))])
         self.memo[cle] = 8 * couplage(piles) + 6 * couplage(pierres)
         return self.memo[cle]
+
+    def _orphelines(self, m, plan):
+        """Piles de côté à bord que le plan ne prévoit plus de poser nulle part (leur zone est prise)."""
+        libres = self._zones_libres(m)[0]
+        return [e for e in COTES if not m.emplacement_vide(e)
+                and not any(b.type == "poser" and b.emplacement == e and b.cible in libres for b in plan)]
+
+    def _lieu_bascule(self, w, pos):
+        """Où tourner la came, vu de là : sur place si le robot est dans la cour ;
+        sinon à l'un des endroits prévus, ceux de l'intérieur seulement s'il y
+        est déjà (chargé, il ne passe pas la porte du château)."""
+        if bascule_possible(w, pos):
+            return pos
+        dedans = interieur(w.couleur, pos)
+        return next((o["P"] for o in self._poses(w, Action("basculer", "avant"))
+                     if dedans or not interieur(w.couleur, o["P"])), None)
+
+    @staticmethod
+    def _proche(poses, pos):
+        """Parmi ces poses, celle dont le point d'approche est le plus près de là
+        (celle que le planificateur choisit le plus souvent) ; la première en
+        cas d'égalité."""
+        o, d = None, INF
+        for x in poses:
+            dx = math.hypot(x["Q"][0] - pos[0], x["Q"][1] - pos[1])
+            if dx < d - 1e-6:
+                o, d = x, dx
+        return o
+
+    @staticmethod
+    def _deposer(w, a, o):
+        """Pose dans ce monde (la pierre du linteau sort d'abord de sa glissière)."""
+        if a.pierre == "linteau":
+            for p in w.portees(a.emplacement):
+                p.rel = (p.rel[0] - SORTIE_LINTEAU_MM, p.rel[1], p.rel[2])
+            w.change()
+        w.poser(a.emplacement, o["P"], o["ids"])
+
+    def _suite(self, m, plan, pose):
+        """Le robot déroule dans sa tête la suite du plan, sans adversaire, comme
+        le fait _decider : à chaque fois la première action du plan faisable ;
+        une pile que le plan ne prévoit plus nulle part est posée avant de
+        repartir chercher des pierres ; une pierre restée sur la came va, en
+        dernier recours, sur une tour libre. Renvoie (temps écoulé, points
+        gagnés) après chaque action.
+        C'est ce qui montre qu'un changement d'ordre coûte plus tard : une tour
+        du fond ne se pose plus quand ses deux murs voisins sont là, et la came
+        qui garde une pierre ne se recharge pas (plus de porte)."""
+        cle = (m.signature(), interieur(m.couleur, pose), tuple((a.type, a.emplacement, a.cible, a.pierre) for a in plan))
+        f = self.memo_suite.get(cle)
+        if f is not None:
+            return f
+        w, s0, f = m.copie(), m.score(None)["construction"], []
+        e = {"L": plan, "pos": pose, "T": 0.0}
+
+        def fait(a, d):
+            e["T"] += d
+            f.append((e["T"], w.score(None)["construction"] - s0))
+            e["L"] = plan_apres(e["L"], a)
+
+        def poser(a, o):
+            self._deposer(w, a, o)
+            e["pos"] = o.get("R") or o["Q"]
+            fait(a, D_POSER)
+
+        def pose1(a):
+            return self._proche(self._poses(w, a), e["pos"])
+
+        for _ in range(60):
+            L, i, o, lieu = e["L"], -1, None, None
+            for j, a in enumerate(L):
+                if not self._faisable(w, a):
+                    continue
+                if a.type == "basculer":
+                    lieu = self._lieu_bascule(w, e["pos"])
+                    if lieu is not None:
+                        i = j
+                else:
+                    o = pose1(a)
+                    if o is not None:
+                        i = j
+                if i >= 0:
+                    break
+            if i < 0 or L[i].type == "prendre":          # une pile que le plan ne prévoit plus : d'abord
+                libres, x = [z for z in self._zones_libres(w)[0] if z != "P"], None
+                for cote in self._orphelines(w, L):
+                    for z in libres:
+                        b = Action("poser", cote, z)
+                        y = pose1(b)
+                        if y is not None:
+                            x = (b, y)
+                            break
+                    if x is not None:
+                        break
+                if x is not None:
+                    poser(*x)
+                    continue
+            if i < 0:                                    # dernier recours : une pierre restée debout sur la came
+                debout, libres, x = w.portees("avant"), self._zones_libres(w)[1], None
+                if debout and debout[0].debout:
+                    for c in COTES_CAME:
+                        if pierre_came(debout, c) is None:
+                            continue
+                        for z in libres:
+                            b = Action("poser", "avant", z, pierre=c)
+                            y = pose1(b)
+                            if y is not None:
+                                x = (b, y)
+                                break
+                        if x is not None:
+                            break
+                if x is None:
+                    break
+                poser(*x)
+                continue
+            a = L[i]
+            if a.type == "basculer":
+                d = D_BASCULE if lieu is e["pos"] else D_BASCULE_AILLEURS
+                w.basculer(a.emplacement)
+                e["pos"] = lieu
+                fait(a, d)
+            elif a.type == "prendre":
+                w.prendre(a.emplacement, o["ids"], o["P"])
+                e["pos"] = o["Q"]
+                fait(a, D_PRENDRE)
+            else:
+                poser(a, o)
+        # Les piles de côté encore à bord : une par mur libre où elle peut aller.
+        n, pts = self._potentiel(w, came=False, adv=False) // 8, w.score(None)["construction"] - s0
+        for j in range(1, n + 1):
+            f.append((e["T"] + j * D_POSER, pts + 8 * j))
+        if len(self.memo_suite) > 3000:
+            self.memo_suite.clear()
+        self.memo_suite[cle] = f
+        return f
+
+    def _perte_plan(self, x, pose, t, m):
+        """Points que cette pose ferait perdre à la suite du plan : ce que la
+        suite rapporterait d'ici, moins ce que rapportent cette pose puis la
+        suite déroulée après elle. Seul compte ce qui tient dans le temps restant."""
+        a = x["a"]
+        o = self._proche(self._poses(m, a), pose)
+        if o is None:
+            return 0
+        budget, m2 = self.reste(t) - D_RETOUR, m.copie()
+        self._deposer(m2, a, o)
+
+        def v(f, b):
+            pts = 0
+            for duree, p in f:
+                if duree > b:
+                    break
+                pts = p
+            return pts
+
+        g = m2.score(None)["construction"] - m.score(None)["construction"]
+        return max(0, v(self._suite(m, self.nominal, pose), budget) - g
+                   - v(self._suite(m2, plan_apres(self.nominal, a), o.get("R") or o["Q"]), budget - D_POSER))
 
     @staticmethod
     def _seul(m, e):
@@ -1149,19 +1370,21 @@ class Partie:
             return True
         return False
 
-    def _basculer_en_roulant(self, t, pose, dep, m):
+    def _basculer_en_roulant(self, t, pose, dep, m, ia):
         """Quart de tour de la came sans s'arrêter : le robot part tout de suite
         vers l'action suivante et la came tourne en route, à partir du premier
         endroit du chemin (à 200 mm d'ici au plus : après le recul, par
         exemple) d'où la pile reste au-dessus de la cour, sans rien toucher,
         pendant toute la seconde que dure le quart de tour. Sinon le robot
         fera le quart de tour à l'arrêt."""
-        suivante, c = self.nominal[1], self.cond.conduite
-        if suivante.type != "poser" or suivante.emplacement != "avant":
-            return False
+        c = self.cond.conduite
         v0, trouve = c.vitesse(), {}
         m2 = m.copie()
         m2.basculer("avant")
+        # L'action suivante du plan, une fois la came tournée : une pierre de la came à poser.
+        suivante = next((b for b in self.nominal[ia + 1:] if self._faisable(m2, b)), None)
+        if suivante is None or suivante.type != "poser" or suivante.emplacement != "avant":
+            return False
 
         def verif(ch):
             pts, d = [], 0.0                             # un point tous les 20 mm (ou 5°) : (distance, possible ?)
@@ -1184,7 +1407,7 @@ class Partie:
 
         def apres():
             self.monde.basculer("avant")
-            self.nominal.pop(0)
+            self.nominal.pop(ia)
             self.bascule, self.bascule_fin = {"d0": trouve["d0"], "L": _longueur(c.reste(pose))}, INF
             self.note("Quart de tour de la came, en roulant", t)
 
@@ -1222,8 +1445,8 @@ class Partie:
             if chemin is None:
                 continue
             methode, o = self.planif.dernier_calcul.get("methode"), bons[chemin.indice]
-            prevue = bool(self.nominal) and self.nominal[0] is a
-            if a.type == "prendre" and not self._pourra_deposer(m, a, o, toujours=not prevue):
+            toujours = self.a_plan is not a or (self.deja_devie and a.emplacement not in COTES)
+            if a.type == "prendre" and not self._pourra_deposer(m, a, o, toujours=toujours):
                 return False
             if a.type == "poser" and not self.ose and not self._pourra_rentrer(m, a, o):
                 return False
@@ -1293,7 +1516,10 @@ class Partie:
         pourra-t-il encore aller poser quelque chose (et rentrer après) ?
         Pour une pile du plan prévu, seulement si l'adversaire est garé ou
         près de notre porte ; toujours pour une pile que le robot choisit
-        lui-même (château déjà fermé, par exemple)."""
+        lui-même (château déjà fermé, par exemple), et pour la came et la face
+        linteau dès que le robot a quitté l'ordre prévu (une came qu'il ne
+        pourrait plus tourner, le château étant fermé, le laisserait dehors
+        avec ses pierres)."""
         arret = m.marges["arret_adversaire"]
         if not toujours and (m.adversaire is None or not (self.adv_fixe or self._adv_chez_nous(m))):
             return True
@@ -1474,8 +1700,9 @@ class Partie:
                     x["gain"] > x["perte"] for x in self._choix(t, pose, self.monde.copie()))))):
             self._finir(t, pose, "de retour dans la salle du trône")
             return
-        if self.nominal and self.nominal[0] is a:
-            self.nominal.pop(0)
+        # L'action faite quitte le plan, qu'elle ait été lancée par le plan ou choisie à sa place.
+        if a is not None and a.type in ("prendre", "poser", "basculer"):
+            self.nominal = plan_apres(self.nominal, a)
         self.libre_a = self.t_action if self.phase == "action" else 0.0     # le robot ne repart pas avant la fin du geste
         self.plan, self.cible, self.a, self.phase = None, None, None, "calcul"
 
