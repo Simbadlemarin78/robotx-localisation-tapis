@@ -37,7 +37,7 @@ import math
 from dataclasses import dataclass
 
 from . import table2027 as T
-from .geometrie import Rect, chevauchent, vers_table
+from .geometrie import Rect, chevauchent, dans_rectangle_axes, vers_table
 
 COTE_PIERRE_CAME = {"droite": -1, "centre": 0, "gauche": 1}     # pierre debout dans la came (repère robot)
 SORTIE_LINTEAU_MM = 120.0      # la face linteau sort sa glissière de 12 cm pour poser la pierre sur les piliers
@@ -45,7 +45,7 @@ SORTIE_LINTEAU_MM = 120.0      # la face linteau sort sa glissière de 12 cm pou
 
 @dataclass
 class Action:
-    type: str                      # prendre | poser | basculer | aller | retour | attendre | degager
+    type: str                      # prendre | poser | basculer | aller | retour | attendre | degager | delester
     emplacement: str = None
     cible: str = None              # carrière (prendre) ou zone (poser)
     pierre: str = None             # pierre debout de la came : gauche | centre | droite ; ou piliers | linteau (porte)
@@ -256,10 +256,25 @@ def poses_poser(monde, emplacement, zone, pierre=None, pas_tour_deg=45.0):
     return [(_pose_pour(cx, cy, k * pas_tour_deg, dx, dy), ids) for k in range(n)]
 
 
+PLACES_SALLE = (0.0, 50.0, -50.0, 105.0, -105.0)     # mm : écarts au centre de la salle du trône, le centre d'abord
+
+
 def poses_retour(monde, pas_deg=45.0):
-    """Robot au centre de la salle du trône, sous plusieurs caps."""
+    """Robot dans la salle du trône, sous plusieurs caps : au centre d'abord,
+    puis à des places décalées. Chargé, le robot ne tient pas toujours au
+    centre (une pile dépasserait de la table, ou frôlerait l'adversaire garé
+    devant la porte) ; ailleurs dans la salle, son corps reste à 30 mm au
+    moins à l'intérieur et les 10 points sont les mêmes."""
     x0, y0, x1, y1 = T.salle_du_trone(monde.couleur)
-    return [(((x0 + x1) / 2, (y0 + y1) / 2, k * pas_deg), []) for k in range(int(round(360 / pas_deg)))]
+    poses = []
+    for dx in PLACES_SALLE:
+        for dy in PLACES_SALLE:
+            for k in range(int(round(360 / pas_deg))):
+                q = ((x0 + x1) / 2 + dx, (y0 + y1) / 2 + dy, k * pas_deg)
+                if (dx or dy) and not dans_rectangle_axes(monde.corps.place(q), x0 + 30.0, y0 + 30.0, x1 - 30.0, y1 - 30.0):
+                    continue
+                poses.append((q, []))
+    return poses
 
 
 def poses_action(monde, a):

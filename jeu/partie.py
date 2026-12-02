@@ -87,6 +87,13 @@ MARGE_ETROITE = 10.0           # mm : écart aux pierres dans un passage étroit
 ADV_FIXE_S = 2.0               # adversaire immobile depuis ce temps : obstacle durable
 PATIENCE_S = 5.0               # sans rien d'autre de possible : accepter une action qui fait perdre des points
 PATIENCE_PERTE_S = 12.0        # ... et une pose qui en coûte plus qu'elle n'en rapporte (le plan a ~10 s d'avance)
+ECARTS_MM = (160.0, 110.0, 70.0, 40.0)   # pas essayés pour s'écarter d'un adversaire collé
+FIN_PROCHE_S = 25.0            # en dessous, le robot qui n'a rien à faire rentre sans attendre
+# Chargé, le robot ne peut pas rentrer : il pose par terre ce qui gêne, au dernier moment.
+FENETRE_DELESTER_S = 20.0      # il y pense à partir de ce temps avant l'heure de rentrer
+MARGE_DELESTER_S = 3.0         # avance gardée sur la durée comptée (lâchers + chemin)
+T_LACHER_S = 2.5               # durée comptée pour un lâcher et son écart
+GROUPES = (("gauche_avant", "gauche_arriere"), ("droite_avant", "droite_arriere"), ("avant",), ("arriere",))   # ce qui se lâche ensemble
 # Durées comptées quand le robot déroule la suite du plan dans sa tête (s) : prendre, poser, quart de
 # tour sur place ou ailleurs, et ce qu'il garde pour rentrer.
 D_PRENDRE, D_POSER, D_BASCULE, D_BASCULE_AILLEURS, D_RETOUR = 4.0, 5.5, 0.5, 5.0, 3.0
@@ -208,6 +215,11 @@ class Partie:
         self.t_geste = None                # début du geste (pendant la fin de l'approche)
         self.t_pile = None                 # depuis quand l'adversaire est contre la pile à prendre
         self.ose = False                   # poser même si l'on ne peut plus rentrer ensuite
+        self.t_ret = 0.0                   # temps de retour compté à la dernière décision
+        self.t_deleste = -9.0              # dernière recherche de quoi poser par terre
+        self.deleste = False               # le robot a posé des pierres par terre pour rentrer : il ne fait plus que rentrer
+        self.deleste_a = None              # instant où il faudra lâcher (cherché trop tôt)
+        self.deleste_vu = None             # situation (sig) où rien n'était possible : inutile de recalculer
         if hasattr(self, "monde"):
             self.monde.adversaire_prevu = None
 
@@ -637,7 +649,8 @@ class Partie:
         chez_soi = immobile and self._chez_soi(pose)
         if adv is not None and immobile and self._degager(t, pose, m):
             return
-        if self.reste(t) <= self._temps_retour(D, t):               # il est temps de rentrer (10 points)
+        t_r = self.t_ret = self._temps_retour(D, t)
+        if self.reste(t) <= t_r or self.deleste:                    # il est temps de rentrer (10 points)
             if chez_soi and self.reste(t) <= 12.0:
                 with self.verrou:
                     if self.etat == "en_cours":
@@ -647,6 +660,19 @@ class Partie:
                 self.t_retour = t
                 if self._essayer(t, dep, m, _retour()):
                     return
+        # Bientôt l'heure, et le robot chargé ne passerait pas : il pose par terre ce qui l'empêche de rentrer
+        # (ces pierres ne rapporteraient plus rien d'ici la fin ; le retour vaut 10 points).
+        if (not chez_soi and (immobile or dep["recul"]) and m.portees()
+                and (self.deleste or self.reste(t) <= t_r + FENETRE_DELESTER_S) and t - self.t_deleste > 1.0):
+            self.t_deleste = t
+            if self._delester(t, dep, m, sig):
+                return
+        if chez_soi and self.deleste:                               # rentré après avoir posé par terre : il ne ressort plus
+            with self.verrou:
+                if self.etat == "en_cours" and self.phase == "calcul":
+                    self.statut = "Rentré : j'attends la fin du match"
+                    self.phase, self.t_action = "attente", t + REESSAI_S
+            return
         # Le plan prévu d'abord, sauf s'il fait perdre des points (une pile posée peut condamner
         # une zone) ; sinon la meilleure autre action. Celles qui coûtent : après 5 s sans rien d'autre.
         # Le plan reste entier : on y prend la première action faisable maintenant. Une action pas encore
@@ -775,10 +801,13 @@ class Partie:
         # (sinon il ferait la navette entre la maison et l'adversaire jusqu'à la fin).
         r = self.adv_ref
         rentre = adv is not None and r is not None and self.maison == r[3]
-        if adv is not None and not rentre and self._se_rapprocher(
+        # Dans les dernières secondes, il ne reste plus le temps d'attendre dehors que l'adversaire bouge :
+        # à la maison tout de suite.
+        presse = self.reste(t) < FIN_PROCHE_S
+        if adv is not None and not rentre and not presse and self._se_rapprocher(
                 t, dep, m, [x for x in [a] + [y["a"] for y in liste()] if x is not None]):
             return
-        if not chez_soi and t - self.t_rien > 8.0 and t - self.t_retour > 1.0:
+        if not chez_soi and (presse or t - self.t_rien > 8.0) and t - self.t_retour > 1.0:
             self.t_retour = t
             if self._essayer(t, dep, m, _retour("Rien de possible : j'attends dans la salle du trône")):
                 self.maison = None if self.adv_ref is None else self.adv_ref[3]
@@ -827,10 +856,16 @@ class Partie:
 
     def _revoir(self, t):
         """Rien n'est possible : quand y repenser si rien ne change ? Dans 5 s,
-        ou dès que la patience permet autre chose."""
+        ou dès que la patience permet autre chose. Aussi à l'heure de rentrer,
+        un peu avant (le robot chargé cherche alors quoi poser par terre pour
+        pouvoir passer), et à l'instant où il devra lâcher s'il a trouvé quoi."""
         t0 = t - self._attendu(t)
-        x = next((x for x in (t0 + PATIENCE_S + 0.1, t0 + PATIENCE_PERTE_S + 0.1) if x > t + 0.4), INF)
-        return min(t + 5.0, x)
+        fin = t + self.reste(t) - self.t_ret
+        instants = [x + 0.1 for x in (t0 + PATIENCE_S, t0 + PATIENCE_PERTE_S, fin - FENETRE_DELESTER_S, fin)]
+        instants = [x for x in instants if x > t + 0.4]
+        if self.deleste_a is not None and self.deleste_a > t:
+            instants.append(max(self.deleste_a, t + 0.4) + 0.1)
+        return min([t + 5.0] + instants)
 
     def _attendu(self, t):
         """Depuis combien de temps rien ne bouge : depuis que le robot n'a plus
@@ -858,9 +893,10 @@ class Partie:
         return False
 
     def _degager(self, t, pose, m, seuil=None):
-        """L'adversaire est à moins de la marge d'arrêt : reculer de 16 cm dans
-        la direction qui s'en éloigne le mieux sans rien toucher. Sans cela,
-        aucun chemin ne peut partir d'ici."""
+        """L'adversaire est à moins de la marge d'arrêt : s'en écarter sans rien
+        toucher, de 16 cm si possible, sinon de 11, 7 ou 4 cm (coincé entre lui
+        et des pierres, un petit pas de côté suffit souvent), dans la direction
+        qui s'en éloigne le mieux. Sans cela, aucun chemin ne peut partir d'ici."""
         adv = m.adversaire
 
         def ecart(q):
@@ -871,24 +907,145 @@ class Partie:
             return False
         base = math.degrees(math.atan2(pose[1] - adv.cy, pose[0] - adv.cx))
         self._lire(m)
-        for da in (0, 30, -30, 60, -60, 90, -90):
-            ang = math.radians(base + da)
-            q = (pose[0] + 160.0 * math.cos(ang), pose[1] + 160.0 * math.sin(ang), pose[2])
-            if not (BORD_CENTRE_MM <= q[0] <= T.TABLE_X - BORD_CENTRE_MM
-                    and BORD_CENTRE_MM <= q[1] <= T.TABLE_Y - BORD_CENTRE_MM) or ecart(q) < d + 30.0:
+        for L in ECARTS_MM:
+            for da in (0, 30, -30, 60, -60, 90, -90, 15, -15, 45, -45, 75, -75):
+                if L == ECARTS_MM[0] and abs(da) % 30:
+                    continue                             # à 16 cm, les 7 directions d'origine
+                ang = math.radians(base + da)
+                q = (pose[0] + L * math.cos(ang), pose[1] + L * math.sin(ang), pose[2])
+                if not (BORD_CENTRE_MM <= q[0] <= T.TABLE_X - BORD_CENTRE_MM
+                        and BORD_CENTRE_MM <= q[1] <= T.TABLE_Y - BORD_CENTRE_MM) or ecart(q) < d + 30.0:
+                    continue
+                if not self.planif.troncon(pose, q, MARGE_ETROITE, (), None,
+                                           (0.0, None, 30.0, self.planif.bord_depart(pose))):
+                    continue
+                with self.verrou:
+                    if self.etat != "en_cours" or self.phase != "calcul":
+                        return True
+                    self._lancer(Action("degager", titre="Je m'écarte de l'adversaire"))
+                    self.plan, self.marge_adv_plan = {"P": q, "Q": q, "ids": [], "ex": (), "type": "degager"}, None
+                    self.note("l'adversaire est collé à moi : je m'écarte", t)
+                    self._partir(t, _depart(pose, [pose], self.libre_a), [pose, q], None, (), m)
+                return True
+        return False
+
+    # ------------------------------------ poser par terre pour pouvoir rentrer
+
+    def _delester(self, t, dep, m, sig):
+        """Chargé, le robot ne peut pas rentrer dans la salle du trône
+        (l'adversaire tient la porte, ou ses piles ne passent plus entre les
+        murs) : que poser par terre, là où il est, pour que le reste passe ? Le
+        moins possible : d'abord ce qui fait lâcher le moins de pierres (un
+        côté, la came ou la face linteau), puis deux choses, trois, tout.
+        Chaque chose est lâchée robot arrêté, puis le robot s'en écarte comme
+        après une pose. Il ne le fait qu'au dernier moment : quand il reste
+        juste le temps de lâcher puis de rentrer (durée comptée comme
+        _temps_retour, plus MARGE_DELESTER_S). D'ici là, l'adversaire peut
+        encore bouger. Faux s'il peut déjà rentrer tel quel, si même vide il ne
+        passerait pas, ou s'il est trop tôt (deleste_a : l'instant où il faudra
+        lâcher). Rien de possible : on ne recalcule pas tant que rien n'a
+        changé (sig)."""
+        D = dep["pose"]
+
+        def fin(r):
+            self._lire(m)
+            return r
+
+        self.deleste_a = None
+        if self.deleste_vu == sig:
+            return False
+        if self._rentrerait(m, D) is not None:
+            return fin(False)
+        vide = m.copie()
+        for p in vide.pierres:
+            if p.etat == "portee":
+                p.etat = "ailleurs"
+        vide.change()
+        if self._rentrerait(vide, D) is None:
+            self.deleste_vu = sig
+            return fin(False)
+        G = [g for g in ([e for e in g0 if not m.emplacement_vide(e)] for g0 in GROUPES) if g]
+        suites = []
+
+        def ajouter(s, reste):
+            if s:
+                suites.append(s)
+            for g in reste:
+                ajouter(s + [g], [x for x in reste if x is not g])
+
+        ajouter([], G)
+
+        def combien(s):
+            return sum(len(m.portees(e)) for g in s for e in g)
+
+        ordre = [x[3] for x in sorted(((combien(s), len(s), i, s) for i, s in enumerate(suites)), key=lambda x: x[:3])]
+        v = max(50.0, 0.5 * self._vmax())
+        for s in ordre:
+            w, pos, premier = m.copie(), D, None
+            for g in s:
+                r = self._lacher(w, pos, g)
+                if r is None:
+                    premier = None
+                    break
+                if premier is None:
+                    premier = r
+                pos = r["Q"]
+            chemin = self._rentrerait(w, pos) if premier is not None else None
+            if chemin is None:
                 continue
-            if not self.planif.troncon(pose, q, MARGE_ETROITE, (), None,
-                                       (0.0, None, 30.0, self.planif.bord_depart(pose))):
-                continue
+            duree = 3.0 + T_LACHER_S * len(s) + sum(
+                math.hypot(b[0] - a[0], b[1] - a[1]) / v + abs(math.radians(ecart_cap(b[2], a[2]))) + 0.5
+                for a, b in zip(chemin, chemin[1:]))
+            if not self.deleste and self.reste(t) > duree + MARGE_DELESTER_S:
+                self.deleste_a = t + self.reste(t) - duree - MARGE_DELESTER_S     # pas encore : on y revient à cet instant
+                return fin(False)
+            quoi, n = " et ".join(NOM_EMPLACEMENT[e] for e in s[0]), len(premier["ids"])
+            self._lire(m)
             with self.verrou:
                 if self.etat != "en_cours" or self.phase != "calcul":
                     return True
-                self._lancer(Action("degager", titre="Je m'écarte de l'adversaire"))
-                self.plan, self.marge_adv_plan = {"P": q, "Q": q, "ids": [], "ex": (), "type": "degager"}, None
-                self.note("l'adversaire est collé à moi : je m'écarte", t)
-                self._partir(t, _depart(pose, [pose], self.libre_a), [pose, q], None, (), m)
+                self._lancer(Action("delester", titre=f"Par terre : {quoi}"))
+                self.plan = {"type": "delester", "empls": list(s[0]), "u": premier["u"], "d": premier["d"]}
+                self.marge_adv_plan, self.t_retour = None, -9.0
+                self.note(f"chargé, je ne peux pas rentrer : je pose par terre {quoi} ({n} pierre{'s' if n > 1 else ''})", t)
+                self._partir(t, dep, [D], None, (), m)
             return True
-        return False
+        self.deleste_vu = sig
+        return fin(False)
+
+    def _lacher(self, w, pos, g):
+        """Dans ce monde, le robot en `pos` lâche ces emplacements puis s'en
+        écarte (de côté pour une pile de mur, en arrière pour la came) : dict
+        u, d, Q, ids. None si une pierre lâchée ferait baisser le score (tombée
+        dans une zone déjà construite, elle peut défaire une porte), ou s'il ne
+        peut pas s'écarter."""
+        s0, ids = w.score(None)["construction"], []
+        for e in g:
+            ids.extend(w.poser(e, pos))
+        if w.score(None)["construction"] < s0:
+            return None
+        ux, uy = w.emplacements[g[0]]["degagement"]
+        d0 = w.marges["approche_face"] if ux != 0 else w.marges["approche"]
+        arret = w.marges["arret_adversaire"] if w.adversaire is not None else None
+        self._lire(w)
+        for f in ((1.0, 0.75, 0.5, 0.25) if ux != 0 else (1.0, 0.75, 0.5)):
+            x, y = vers_table(pos, ux * d0 * f, uy * d0 * f)
+            Q = (x, y, pos[2])
+            if not w.collisions(Q, MARGE_ETROITE, (), None) and self.planif.troncon(pos, Q, 0.0, ids, arret):
+                return {"u": (ux, uy), "d": d0 * f, "Q": Q, "ids": ids}
+        return None
+
+    def _rentrerait(self, w, pos):
+        """De là, chargé comme il l'est dans ce monde, le robot peut-il rejoindre
+        la salle du trône ? Le chemin, ou None."""
+        buts = [o["Q"] for o in self._poses(w, _retour())]
+        if not buts:
+            return None
+        marge_adv = w.marges["arret_adversaire"] + 2.0 if w.adversaire is not None else None
+        chemin = self._planifier(w, pos, buts, marge_adv)
+        if chemin is None:
+            chemin = self._planifier(w, pos, buts, marge_adv, marge=MARGE_ETROITE)
+        return chemin
 
     def _choix(self, t, pose, m):
         """Actions possibles, la plus rentable d'abord : points gagnés par
@@ -1742,6 +1899,19 @@ class Partie:
                 self.monde.basculer(a.emplacement)
                 self.note(a.titre, t)
                 self.phase, self.t_action, self.plan = "action", t + T_BASCULE_S, {"type": "basculer"}
+                return
+            if a.type == "delester":                     # posé par terre, là où il est ; puis il s'en écarte
+                if c.vitesse() > GESTE_ARRET:
+                    return
+                vraie, lachees = self._pose_vraie() or pose, []
+                for empl in self.plan["empls"]:
+                    lachees.extend(self.monde.poser(empl, vraie))
+                self.exclusions = set(lachees)
+                (ux, uy), d = self.plan["u"], self.plan["d"]
+                qx, qy = vers_table(pose, ux * d, uy * d)
+                self.recul = {"Q": (qx, qy, pose[2]), "u": (ux, uy), "excl": sorted(self.exclusions), "libre": False}
+                self.deleste = True
+                self.phase, self.t_action = "action", t + T_ACTION_S
                 return
             # Arrivé à sa place mais pas encore arrêté (position vue en avance sur la vraie : il freine
             # encore) : les pierres ne sont prises ou lâchées que robot arrêté, sinon il pousserait
