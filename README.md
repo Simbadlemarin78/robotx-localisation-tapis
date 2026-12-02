@@ -182,6 +182,8 @@ Analyser un essai (simulation ou vrai robot) : `python -m scripts.analyser_pilot
 
 ## Partie simulée sur le vrai robot (02/12/2026)
 
+La stratégie (quelles actions, dans quel ordre, pourquoi) : [jeu/README.md](jeu/README.md).
+
 Le vrai robot roule sur le vrai tapis ; les **30 pierres** et le **robot
 adverse** sont **virtuels** : ils n'existent que dans le programme et sur la
 carte de la page de pilotage, comme dans un simulateur. Le robot part de sa

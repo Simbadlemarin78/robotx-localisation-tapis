@@ -3,12 +3,12 @@ Installe sur le Pi les fichiers de code qui ont changé dans git, sans jamais
 écraser ce qui n'existe que sur le Pi.
 
 [PC] (depuis le dossier localisation_tapis, PC sur le partage iPhone) :
-  python -m scripts.installer_sur_pi --base main --essai     # regarde seulement
-  python -m scripts.installer_sur_pi --base main             # sauvegarde, copie, tests
+  python -m scripts.installer_sur_pi --essai     # regarde seulement
+  python -m scripts.installer_sur_pi             # sauvegarde, copie, tests
 
 Ce qu'il fait :
-  1. liste les fichiers modifiés entre la branche `--base` (ce qui est
-     installé sur le Pi) et l'état actuel du dossier ;
+  1. liste les fichiers modifiés entre `--base` (le commit supposé installé
+     sur le Pi : 454e8a7, état du 01/12) et l'état actuel du dossier ;
   2. compare chaque fichier du Pi à la version de base (fins de ligne
      ignorées) : si le Pi a une version différente (modifiée sur place),
      il S'ARRÊTE sans rien copier ;
@@ -58,7 +58,7 @@ def ssh(hote, commande, entree=None, verifier=True):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hote", default="robotx@172.20.10.7")
-    ap.add_argument("--base", default="main", help="branche ou commit git qui correspond au code du Pi")
+    ap.add_argument("--base", default="454e8a7", help="commit git supposé installé sur le Pi (vérifié fichier par fichier)")
     ap.add_argument("--essai", action="store_true", help="comparer seulement, ne rien copier")
     ap.add_argument("--nom", default=None, help="nom du dossier de sauvegarde sur le Pi")
     args = ap.parse_args()
