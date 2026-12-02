@@ -37,7 +37,7 @@ class Action:
     cible: str = None              # carrière (prendre) ou zone (poser)
     pierre: str = None             # pierre debout de la came : gauche | centre | droite
     titre: str = ""
-    pose: tuple = None             # pour « aller »
+    pose: tuple = None             # pour « aller » : liste de poses possibles
     reports: int = 0               # nombre de fois où elle a été remise à plus tard
 
 
@@ -130,6 +130,64 @@ def poses_retour(monde, pas_deg=45.0):
     """Robot au centre de la salle du trône, sous plusieurs caps."""
     x0, y0, x1, y1 = T.salle_du_trone(monde.couleur)
     return [(((x0 + x1) / 2, (y0 + y1) / 2, k * pas_deg), []) for k in range(int(round(360 / pas_deg)))]
+
+
+COTES = ("gauche_avant", "droite_avant", "gauche_arriere", "droite_arriere")
+NOM_EMPLACEMENT = {"avant": "came", "gauche_avant": "pile avant gauche", "droite_avant": "pile avant droite",
+                   "gauche_arriere": "pile arrière gauche", "droite_arriere": "pile arrière droite"}
+
+
+def lieux_bascule(couleur):
+    """Endroits de la cour où tourner la came (une pile qui bascule ne doit
+    pas sortir du château : robot-v2-2027.md)."""
+    return [((x if couleur == "jaune" else T.TABLE_X - x), y, 180.0 if couleur == "jaune" else 0.0)
+            for x, y in ((420.0, 1175.0), (420.0, 825.0), (420.0, 1000.0), (600.0, 1000.0))]
+
+
+def dans_cour(monde, pose):
+    """La pile de la came est-elle au-dessus de la cour du château ?"""
+    e = monde.emplacements["avant"]
+    x, y = vers_table(pose, e["x"], e["y"])
+    u = x if monde.couleur == "jaune" else T.TABLE_X - x
+    return u < 850.0 and 500.0 < y < 1500.0
+
+
+def zones_libres(monde):
+    """(zones de mur, zones de tour) où rien n'est encore posé."""
+    occupees = set(monde.score(None)["occupees"])
+    return ([z for z in T.murs(monde.couleur) if z not in occupees],
+            [z for z in T.tours(monde.couleur) if z not in occupees])
+
+
+def poses_action(monde, a):
+    """Poses du robot pour faire cette action : liste de (pose, pierres concernées)."""
+    if a.type == "prendre":
+        return poses_prendre(monde, a.emplacement, a.cible)
+    if a.type == "poser":
+        return poses_poser(monde, a.emplacement, a.cible, a.pierre)
+    if a.type == "basculer":
+        return [(p, []) for p in lieux_bascule(monde.couleur)]
+    if a.type == "aller":
+        return [(tuple(p), []) for p in a.pose]
+    return poses_retour(monde)
+
+
+def couplage(lignes):
+    """Plus grand nombre de choses qu'on peut placer, une seule par zone
+    (lignes[i] = zones possibles pour la chose i)."""
+    prises = {}
+
+    def placer(i, vues):
+        for z in lignes[i]:
+            if z in vues:
+                continue
+            vues.add(z)
+            if z not in prises or placer(prises[z], vues):
+                prises[z] = i
+                return True
+        return False
+
+    return sum(1 for i in range(len(lignes)) if placer(i, set()))
 
 
 def _pierre_came(portees, cote):

@@ -74,7 +74,7 @@ summary{cursor:pointer;min-height:36px;font-weight:600}
     <section>
       <h2>Notre robot</h2>
       <p id="statut"></p>
-      <dl><dt>Action</dt><dd id="num"></dd><dt>Distance la plus courte</dt><dd id="min">–</dd><dt>Contacts</dt><dd id="contacts">0</dd></dl>
+      <dl><dt>Stratégie</dt><dd id="num"></dd><dt>Distance la plus courte</dt><dd id="min">–</dd><dt>Contacts</dt><dd id="contacts">0</dd></dl>
     </section>
     <section>
       <h2>Signaler une faille</h2>
@@ -157,7 +157,7 @@ function maj() {
   $('temps').textContent = fr(f ? f.t : m.t); $('points').textContent = (f ? f.score : p.scoreFinal || p.monde.score(null)).total;
   const d = f ? f.dist : m.dist; $('dist').textContent = d === undefined ? '–' : fr(d / 10, 0);
   $('statut').textContent = f ? f.statut : fini ? `Match terminé : ${p.raisonFin}.` : m.t === 0 ? 'Prêt dans sa salle du trône.' : p.statut;
-  $('num').textContent = fini ? 'fini' : `${Math.min(p.i + 1, p.actions.length)} sur ${p.actions.length}`;
+  $('num').textContent = fini ? 'fini' : p.devie ? 'choisie par le robot' : 'plan prévu';
   $('min').textContent = isFinite(m.distMin) ? `${fr(m.distMin / 10)} cm à ${fr(m.tDistMin, 0)} s` : '–';
   $('contacts').textContent = m.contacts.length;
   $('lancer').textContent = fini ? 'Match terminé' : marche ? 'Pause' : m.t ? 'Reprendre' : 'Lancer le match'; $('lancer').disabled = fini;

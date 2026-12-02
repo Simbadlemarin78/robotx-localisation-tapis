@@ -341,7 +341,7 @@ function majJeu(j) {
   document.getElementById('jeu-score').title = Object.entries(sc.zones || {}).map(([z, d]) => `${z} : ${d.points} pts`).join(', ');
   const temps = j.temps_s === null ? '–' : `${f(j.temps_s)} s` + (j.duree_match_s ? ` / ${f(j.duree_match_s)} s` : '');
   document.getElementById('jeu-temps').textContent = temps;
-  document.getElementById('jeu-action').textContent = j.action ? `${j.numero_action}/${j.nombre_actions} · ${j.action}` : '–';
+  document.getElementById('jeu-action').textContent = j.action ? j.action + (j.plan_prevu ? '' : ' (choisie par le robot)') : '–';
   document.getElementById('jeu-statut').textContent = j.statut + (j.garde ? ` — évitement : ${j.garde}` : '');
   document.getElementById('jeu-pause').textContent = j.etat === 'pause' ? 'Reprendre' : 'Pause';
   document.getElementById('jeu-demarrer').textContent = j.etat === 'pret' ? 'Démarrer' : 'Recommencer';

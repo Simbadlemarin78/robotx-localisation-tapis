@@ -89,7 +89,7 @@ class Pierre:
         self.x, self.y, self.cap = float(x), float(y), float(cap)
         self.niveau = niveau           # 0 = en bas de la pile
         self.debout = False
-        self.etat = "carriere"         # carriere | portee | posee
+        self.etat = "carriere"         # carriere | portee | posee (| ailleurs : ignorée, dans un monde hypothétique)
         self.carriere = carriere
         self.emplacement = None        # quand elle est portée
         self.rel = None                # (dx, dy, dcap) dans le repère du robot, quand portée
@@ -119,10 +119,32 @@ class Monde:
         """30 pierres dans leurs carrières, rien de porté."""
         if couleur:
             self.couleur = couleur
+        self._sig = self._parts = None
         self.pierres = []
         for nom, (x, y, cap) in T.CARRIERES.items():
             for n in range(T.PIERRES_PAR_CARRIERE):
                 self.pierres.append(Pierre(len(self.pierres), x, y, cap, niveau=n, carriere=nom))
+
+    def signature(self):
+        """Tout ce dont dépendent les poses possibles (pierres au sol, piles
+        portées), sauf l'endroit où est le robot."""
+        if self._sig is not None:
+            return self._sig
+        morceaux = [self.couleur]
+        for p in self.pierres:
+            if p.etat == "portee":
+                morceaux.append(f"p{p.emplacement}{int(p.debout)}{round(p.rel[1])}")
+            elif p.etat == "ailleurs":
+                morceaux.append("a")
+            else:
+                morceaux.append(f"{p.etat[0]}{round(p.x)},{round(p.y)},{round(p.cap)},{int(p.debout)}")
+        self._sig = ";".join(morceaux)
+        return self._sig
+
+    def change(self):
+        """À appeler après avoir modifié une pierre à la main (la signature et la
+        hitbox sont gardées en mémoire)."""
+        self._sig = self._parts = None
 
     def copie(self):
         """Copie indépendante des pierres (pour calculer un chemin pendant que
@@ -131,6 +153,7 @@ class Monde:
         m.config, m.corps, m.emplacements, m.marges = self.config, self.corps, self.emplacements, self.marges
         m.couleur, m.adversaire = self.couleur, self.adversaire
         m.pierres = [copy.copy(p) for p in self.pierres]
+        m._sig, m._parts = self._sig, self._parts
         return m
 
     def placer_adversaire(self, x, y, cap=0.0, present=True):
@@ -155,13 +178,15 @@ class Monde:
     def empreinte_robot(self):
         """Hitbox du robot dans SON repère : le corps + les pierres portées
         (une pile = un seul rectangle)."""
-        parts, vues = [self.corps], set()
-        for p in self.portees():
-            r = p.rect_robot()
-            if r.cle() not in vues:
-                vues.add(r.cle())
-                parts.append(r)
-        return parts
+        if self._parts is None:
+            parts, vues = [self.corps], set()
+            for p in self.portees():
+                r = p.rect_robot()
+                if r.cle() not in vues:
+                    vues.add(r.cle())
+                    parts.append(r)
+            self._parts = parts
+        return self._parts
 
     def empreinte(self, pose):
         """Hitbox du robot posé en `pose` sur la table : liste de rectangles."""
@@ -172,10 +197,14 @@ class Monde:
         liste de (Rect, [identifiants]). `exclure` : identifiants ignorés."""
         groupes = {}
         for p in self.pierres:
-            if p.etat == "portee" or p.id in exclure:
+            if p.etat in ("portee", "ailleurs") or p.id in exclure:
                 continue
-            r = p.rect()
-            groupes.setdefault(r.cle(), (r, []))[1].append(p.id)
+            cle = (p.x, p.y, p.cap, p.debout)          # les pierres d'une pile ont exactement la même pose
+            g = groupes.get(cle)
+            if g is None:
+                groupes[cle] = (p.rect(), [p.id])
+            else:
+                g[1].append(p.id)
         return list(groupes.values())
 
     def collisions(self, pose, marge=0.0, exclure=(), marge_adversaire=None, bords=True):
@@ -204,6 +233,7 @@ class Monde:
     def prendre(self, emplacement, ids, pose):
         """Les pierres `ids` (une pile) passent dans l'emplacement du robot."""
         e = self.emplacements[emplacement]
+        self._sig = self._parts = None
         for ident in ids:
             p = self.pierres[ident]
             p.etat, p.emplacement, p.carriere = "portee", emplacement, None
@@ -215,6 +245,7 @@ class Monde:
         """Lâche les pierres `ids` (par défaut toutes celles de l'emplacement)
         là où elles sont, le robot étant en `pose`. Renvoie les identifiants."""
         self.poses_portees(pose)
+        self._sig = self._parts = None
         lachees = [p for p in self.portees(emplacement) if ids is None or p.id in ids]
         for p in lachees:
             p.etat, p.emplacement, p.rel = "posee", None, None
@@ -226,6 +257,7 @@ class Monde:
         Seulement quand les deux piles avant des côtés sont vides (sinon la
         pile qui bascule les taperait : robot-v2-2027.md)."""
         e = self.emplacements[emplacement]
+        self._sig = self._parts = None
         pile = sorted(self.portees(emplacement), key=lambda p: p.niveau)
         for k, p in enumerate(pile):
             p.debout = True
@@ -273,6 +305,7 @@ class Monde:
             elif chevauchent(corps, Rect((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0), tolerance=0.0):
                 retour = 5
         return {"total": points + retour, "construction": points, "retour": retour, "zones": detail,
+                "occupees": sorted(zones),
                 "pierres_posees": len(posees), "pierres_portees": len(self.portees())}
 
     # ------------------------------------------------------ pour la page

@@ -68,7 +68,7 @@ class Planificateur:
         self.surcout = surcout                # A* pondéré : un peu moins court, beaucoup plus rapide
         self._cache = {}
         self.monde = monde
-        self._zones_de = None                 # (cartes libres, zones) du dernier calcul
+        self._zones_de = []                   # (cartes libres, zones) des derniers calculs
         self.dernier_calcul = {}
         self._relire_monde()
 
@@ -76,6 +76,27 @@ class Planificateur:
         """Les pierres ou l'adversaire ont pu bouger depuis le dernier calcul."""
         self._obstacles_vus = {}
         self._parts_vues = self.monde.empreinte_robot()
+        self._parts_tableau = np.array([(r.cx, r.cy, r.long / 2, r.larg / 2, math.radians(r.cap))
+                                        for r in self._parts_vues])
+        self._cle_lue = None
+
+    def lire(self, monde, cle):
+        """Prépare les vérifications rapides (poses_libres, troncon) pour ce
+        monde. `cle` résume son état : le même monde dans le même état n'est
+        pas relu."""
+        if monde is self.monde and cle == self._cle_lue:
+            return
+        self.monde = monde
+        self._relire_monde()
+        self._cle_lue = cle
+
+    def pose_libre(self, pose, marge, exclure=(), marge_adversaire=None):
+        """Comme `libre`, en plus rapide (après `lire`)."""
+        return self._poses_libres(np.array([pose], float), marge, exclure, marge_adversaire)
+
+    def troncon(self, p0, p1, marge, exclure=(), marge_adversaire=None):
+        """Comme `troncon_libre`, sans relire le monde (après `lire`)."""
+        return self._troncon(p0, p1, marge, exclure, marge_adversaire)
 
     # --------------------------------------------------- vérification exacte
     def libre(self, pose, marge, exclure=(), marge_adversaire=None):
@@ -106,7 +127,8 @@ class Planificateur:
 
     def _poses_libres(self, poses, marge, exclure, marge_adversaire):
         """Comme `libre` (Monde.collisions), mais pour toutes les poses d'un
-        tronçon d'un seul coup (numpy) : beaucoup plus rapide."""
+        tronçon, toutes les parties du robot et tous les obstacles d'un seul
+        coup (numpy) : beaucoup plus rapide."""
         if len(poses) == 0:
             return True
         cle = (marge, tuple(exclure), marge_adversaire)
@@ -115,35 +137,32 @@ class Planificateur:
             rects = [r.gonfle(marge) for r, _ in self.monde.obstacles(exclure)]
             if self.monde.adversaire is not None and marge_adversaire is not None:
                 rects.append(self.monde.adversaire.gonfle(marge_adversaire))
-            obs = np.array([(r.cx, r.cy, r.long / 2, r.larg / 2, math.radians(r.cap)) for r in rects]).reshape(-1, 5)
+            obs = np.array([(r.cx, r.cy, r.long / 2, r.larg / 2, math.cos(math.radians(r.cap)),
+                             math.sin(math.radians(r.cap))) for r in rects]).reshape(-1, 6)
             self._obstacles_vus[cle] = obs
-        th = np.radians(poses[:, 2])
+        parts = self._parts_tableau                        # (K, 5) : cx, cy, demi-long, demi-larg, cap (rad)
+        th = np.radians(poses[:, 2])[:, None]              # (N, 1)
         c, s = np.cos(th), np.sin(th)
-        for r in self._parts_vues:
-            x = poses[:, 0] + c * r.cx - s * r.cy
-            y = poses[:, 1] + s * r.cx + c * r.cy
-            t = th + math.radians(r.cap)
-            ct, st = np.cos(t), np.sin(t)
-            la, lb = r.long / 2, r.larg / 2
-            ex, ey = np.abs(ct) * la + np.abs(st) * lb, np.abs(st) * la + np.abs(ct) * lb
-            if ((x - ex < -1e-6).any() or (x + ex > T.TABLE_X + 1e-6).any()
-                    or (y - ey < -1e-6).any() or (y + ey > T.TABLE_Y + 1e-6).any()):
-                return False
-            if len(obs) == 0:
-                continue
-            dx, dy = obs[None, :, 0] - x[:, None], obs[None, :, 1] - y[:, None]
-            oa, ob = obs[None, :, 2], obs[None, :, 3]
-            co, so = np.cos(obs[:, 4])[None, :], np.sin(obs[:, 4])[None, :]
-            ct, st = ct[:, None], st[:, None]
-            cr, sr = np.abs(ct * co + st * so), np.abs(ct * so - st * co)     # angle entre les deux rectangles
-            # Les ombres se recouvrent-elles sur les 4 axes ? (comme geometrie.chevauchent)
-            touche = ((la + oa * cr + ob * sr - np.abs(dx * ct + dy * st) > 0.5)
-                      & (lb + oa * sr + ob * cr - np.abs(dy * ct - dx * st) > 0.5)
-                      & (oa + la * cr + lb * sr - np.abs(dx * co + dy * so) > 0.5)
-                      & (ob + la * sr + lb * cr - np.abs(dy * co - dx * so) > 0.5))
-            if touche.any():
-                return False
-        return True
+        x = poses[:, 0, None] + c * parts[:, 0] - s * parts[:, 1]      # (N, K) : centres des parties
+        y = poses[:, 1, None] + s * parts[:, 0] + c * parts[:, 1]
+        t = th + parts[:, 4]
+        ct, st = np.cos(t), np.sin(t)
+        la, lb = parts[:, 2], parts[:, 3]
+        ex, ey = np.abs(ct) * la + np.abs(st) * lb, np.abs(st) * la + np.abs(ct) * lb
+        if ((x - ex < -1e-6) | (x + ex > T.TABLE_X + 1e-6) | (y - ey < -1e-6) | (y + ey > T.TABLE_Y + 1e-6)).any():
+            return False
+        if len(obs) == 0:
+            return True
+        dx, dy = obs[:, 0] - x[..., None], obs[:, 1] - y[..., None]    # (N, K, M)
+        oa, ob, co, so = obs[:, 2], obs[:, 3], obs[:, 4], obs[:, 5]
+        ct, st, la, lb = ct[..., None], st[..., None], la[None, :, None], lb[None, :, None]
+        cr, sr = np.abs(ct * co + st * so), np.abs(ct * so - st * co)  # angle entre les deux rectangles
+        # Les ombres se recouvrent-elles sur les 4 axes ? (comme geometrie.chevauchent)
+        touche = ((la + oa * cr + ob * sr - np.abs(dx * ct + dy * st) > 0.5)
+                  & (lb + oa * sr + ob * cr - np.abs(dy * ct - dx * st) > 0.5)
+                  & (oa + la * cr + lb * sr - np.abs(dx * co + dy * so) > 0.5)
+                  & (ob + la * sr + lb * cr - np.abs(dy * co - dx * so) > 0.5))
+        return not touche.any()
 
     # ------------------------------------------------------ cartes libres
     def _cartes(self, marge, exclure, marge_adversaire):
@@ -151,21 +170,27 @@ class Planificateur:
         cle_parts = tuple(p.cle() for p in parts)
         obstacles = [r for r, _ in self.monde.obstacles(exclure)]
         cle_fixe = ("fixe", cle_parts, tuple(sorted(r.cle() for r in obstacles)), marge)
-        fixe = self._cache.get(cle_fixe)
-        if fixe is None:
-            fixe = self._colorier(parts, [r.gonfle(marge + 0.75 * self.res) for r in obstacles], bords=True)
-            self._cache = {k: v for k, v in self._cache.items() if k[0] != "fixe"}
-            self._cache[cle_fixe] = fixe
+        fixe = self._garder(cle_fixe, lambda: self._colorier(
+            parts, [r.gonfle(marge + 0.75 * self.res) for r in obstacles], bords=True))
         adv = self.monde.adversaire
         if adv is None or marge_adversaire is None:
             return fixe
         cle_adv = ("adv", cle_parts, adv.cle(), marge_adversaire)
-        libre_adv = self._cache.get(cle_adv)
-        if libre_adv is None:
-            libre_adv = self._colorier(parts, [adv.gonfle(marge_adversaire + 0.75 * self.res)], bords=False)
-            self._cache = {k: v for k, v in self._cache.items() if k[0] != "adv"}
-            self._cache[cle_adv] = libre_adv
-        return fixe & libre_adv
+        libre_adv = self._garder(cle_adv, lambda: self._colorier(
+            parts, [adv.gonfle(marge_adversaire + 0.75 * self.res)], bords=False))
+        return self._garder(("tout", cle_fixe, cle_adv), lambda: fixe & libre_adv)
+
+    def _garder(self, cle, calculer):
+        """Les 6 dernières cartes de chaque sorte (deux marges, le monde réel
+        et les mondes « et si je prenais cette pile ? »)."""
+        liste = self._cache.setdefault(cle[0], [])
+        for k, v in liste:
+            if k == cle:
+                return v
+        v = calculer()
+        liste.insert(0, (cle, v))
+        del liste[6:]
+        return v
 
     def _colorier(self, parts, obstacles, bords):
         """Tableau (caps, y, x) : vrai où le centre du robot est libre."""
@@ -430,8 +455,9 @@ class Planificateur:
         """Numéro de zone de chaque case (0 = occupée). Deux cases libres ont
         le même numéro si, et seulement si, A* peut aller de l'une à l'autre :
         voisines au même cap, ou même endroit à un cap voisin."""
-        if self._zones_de is not None and self._zones_de[0] is libre:
-            return self._zones_de[1]
+        for carte, zones in self._zones_de:
+            if carte is libre:
+                return zones
         etiquettes = np.zeros(libre.shape, np.int32)
         total = 0
         for k in range(self.nk):
@@ -454,7 +480,7 @@ class Planificateur:
                 if r1 != r2:
                     pere[r2] = r1
         zones = np.array([racine(x) for x in range(total + 1)], np.int32)[etiquettes]
-        self._zones_de = (libre, zones)
+        self._zones_de = [(libre, zones)] + self._zones_de[:11]
         return zones
 
     def _distances(self, libre, cases_but):

@@ -19,10 +19,13 @@ node simulateur/jouer.cjs rejouer rapport.json
 | `page.html`, `construire.py` | la page ; `python -m simulateur.construire` l'assemble |
 | `jouer.cjs` | joue ou rejoue un match sans page |
 | `verifier.py` | compare `moteur.js` au code du robot |
+| `banc.cjs` | joue 100 matchs et donne la moyenne des points par sorte d'adversaire |
+| `retours/` | les matchs de Jean (rejouables), pour vérifier qu'une faille corrigée le reste |
 
 **À chaque changement de `jeu/`, reporter le changement dans `moteur.js`** puis
-lancer `python -m simulateur.verifier`. Le 02/12/2026 : mêmes gestes dans 35
-matchs sur 39. Les 4 autres sont des passages serrés, où la carte des cases
+lancer `python -m simulateur.verifier` (20 minutes). Le 02/12/2026, après la
+correction de la stratégie : mêmes gestes dans 27 matchs sur 31, dont les 3
+matchs de Jean. Les 4 autres sont des passages serrés, où la carte des cases
 libres diffère un peu (0,13 % des cases).
 
 Différences avec le vrai robot : pas de caméras (seulement une erreur de
