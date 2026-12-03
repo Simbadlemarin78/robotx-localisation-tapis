@@ -4,6 +4,8 @@ Le robot d'essai (ConducteurSimule) roule avec le régulateur du vrai robot
 (tapis/pilotage.py, SuiviChemin) et les rampes de l'Arduino ; le juge de
 scripts/simuler_partie.py compte les contacts sans tolérance de marge."""
 
+import math
+
 import pytest
 
 from jeu import table2027 as T
@@ -19,6 +21,29 @@ CHATEAU = {"B1", "B2", "D1", "D2", "T1", "T2", "T3", "T4", "P"}
 def poses(partie):
     """Instants des poses."""
     return [t for t, x in partie.historique if "posé (" in x]
+
+
+def adversaire_qui_roule(ordres, depart=(2750.0, 1000.0, 180.0), vitesse=500.0):
+    """Pour jouer() : l'adversaire va en ligne droite, à vitesse constante, vers chaque ordre
+    (instant, x, y, cap), comme quand Jean le déplace à la souris dans le simulateur."""
+    etat = {"p": list(depart), "t": 0.0, "i": 0, "but": None}
+
+    def bouger(partie, t):
+        dt, etat["t"] = t - etat["t"], t
+        while etat["i"] < len(ordres) and ordres[etat["i"]][0] <= t:
+            etat["but"], etat["i"] = list(ordres[etat["i"]][1:]), etat["i"] + 1
+        p, but = etat["p"], etat["but"]
+        if but is not None:
+            dx, dy = but[0] - p[0], but[1] - p[1]
+            d = math.hypot(dx, dy)
+            if d <= vitesse * dt:
+                p[:] = but
+            else:
+                p[0] += dx / d * vitesse * dt
+                p[1] += dy / d * vitesse * dt
+        partie.placer_adversaire(*p)
+
+    return bouger
 
 
 # ------------------------------------------------------------ seul sur la table
@@ -155,7 +180,9 @@ def test_le_robot_ne_s_enferme_pas():
     s = partie.score_final
     assert contacts == []
     assert s["retour"] == 10 and s["total"] >= 44
-    assert s["pierres_portees"] == 0
+    # Depuis l'étape 13, il commence son second voyage plus tôt (58 points au lieu de 52) et finit avec la
+    # pierre du linteau et une pierre de la came à bord : la porte n'a pas eu le temps de se faire.
+    assert s["pierres_portees"] <= 2
 
 
 def test_adversaire_qui_vient_se_coller_pendant_une_prise():
@@ -197,7 +224,6 @@ def test_adversaire_gare_devant_notre_porte(x):
     s = partie.score_final
     assert contacts == []
     assert s["construction"] >= 16 and s["retour"] == 10
-    assert not any("bloqué depuis" in e[1] for e in partie.historique)
     assert partie.ecart_min_adversaire > 30
 
 
@@ -212,12 +238,15 @@ def test_places_dans_la_salle_du_trone():
     assert all(dans_rectangle_axes(m.corps.place(q), x0, y0, x1, y1) for q in places)
 
 
-def test_pose_par_terre_pour_rentrer():
+def test_pose_par_terre_pour_rentrer(monkeypatch):
     """À 39,6 s, l'adversaire se gare en (902, 915), devant notre porte, et n'en bouge plus. Le robot
     est dehors avec 5 pierres (une pile de mur et 2 pierres sur la came) : chargé, il ne passe nulle
     part. Avant l'étape 11, il attendait là jusqu'à la fin (30 points). Maintenant, quand il reste
     juste le temps de rentrer, il pose par terre les 2 pierres de la came, contourne l'adversaire et
-    rentre dans la salle du trône (40 points), sans rien toucher."""
+    rentre dans la salle du trône (40 points), sans rien toucher. (La règle des 7 s de l'étape 13 est
+    coupée ici, pour garder ce lâcher de fin de match sous test : avec elle, le robot pose ces
+    2 pierres dès 47 s et continue à construire, voir le test suivant.)"""
+    monkeypatch.setattr("jeu.partie.T_BLOQUE_S", 1e9)
     vu = {}
 
     def bouger(partie, t):
@@ -234,6 +263,30 @@ def test_pose_par_terre_pour_rentrer():
     assert s["construction"] == 30 and s["retour"] == 10
     assert s["pierres_portees"] == 3                     # il n'a lâché que ce qui l'empêchait de passer
     assert partie.ecart_min_adversaire > 30
+
+
+def test_bloque_7_s_il_vide_la_came_pour_la_recharger():
+    """Le même match, avec la règle de Jean (étape 13) : « après 7 secondes en restant bloqué t'as
+    le droit de lâcher ce que tu portes pour avancer ». Les 2 pierres restées sur la came empêchaient
+    de la recharger : bloqué depuis 7 s, le robot les pose par terre, va prendre les pierres du milieu
+    (« pourquoi tu ne prends jamais le tas de pierre au milieu haut »), et pose encore une tour, un mur
+    et une tour : 50 points au lieu de 40. Il ne rentre plus : l'adversaire tient la porte, et le mur
+    posé ferme l'autre passage."""
+    vu = {}
+
+    def bouger(partie, t):
+        if "la" not in vu and t >= 39.6:
+            vu["la"] = True
+            partie.placer_adversaire(902, 915, 100)
+
+    partie, cond, contacts = jouer("jaune", bouger_adversaire=bouger, bavard=False)
+    s, h = partie.score_final, partie.historique
+    lachers = [(t, x) for t, x in h if "je pose par terre" in x]
+    assert vu.get("la") and contacts == [] and partie.ecart_min_adversaire > 30
+    assert len(lachers) == 1 and "came (2 pierres) pour pouvoir avancer" in lachers[0][1]
+    assert 46.0 < lachers[0][0] < 49.0                   # rien de possible depuis 40,3 s
+    assert any("Prendre centre haut (came) : pris (3 pierres)" in x and t > lachers[0][0] for t, x in h)
+    assert s["construction"] >= 48 and s["pierres_portees"] <= 1
 
 
 def test_quand_repenser_a_une_situation_bloquee():
@@ -253,6 +306,81 @@ def test_quand_repenser_a_une_situation_bloquee():
     assert p._revoir(76.0) == pytest.approx(76.5)
     p.deleste_a = 70.0                                   # instant passé : oublié
     assert p._revoir(76.0) == pytest.approx(81.0)
+    assert p._revoir(66.0) == pytest.approx(67.1)        # bloqué depuis 7 s : il a le droit de poser par terre
+
+
+def test_bloque_7_s_il_pose_une_pile_par_terre_et_finit_la_porte():
+    """Match de Jean du 03/12/2026 (son rapport à 73 s). L'adversaire traverse la table, passe dans
+    notre cour puis vient se garer en (739, 626), devant notre château. Le robot a posé un mur ; il lui
+    reste 2 piles à gauche, 1 à droite et la came pleine. Avant l'étape 13, il attendait là jusqu'à la
+    fin (« aucune action possible »). Maintenant, après 7 s bloqué, il pose par terre la pile de droite
+    qui l'empêchait de manœuvrer, pose les 2 murs encore possibles, va chercher la pierre du linteau,
+    pose une tour, construit la porte et rentre : ce que Jean décrivait."""
+    ordres = [(3.66, 893, 854, -180), (22.82, 329, 384, -180), (34.28, 739, 626, -180)]
+    partie, cond, contacts = jouer("jaune", (2750, 1000, 180), bouger_adversaire=adversaire_qui_roule(ordres),
+                                   bavard=False)
+    s = partie.score_final
+    lachers = [(t, x) for t, x in partie.historique if "je pose par terre" in x]
+    assert contacts == [] and partie.ecart_min_adversaire > 30
+    assert len(lachers) == 1 and "bloqué depuis 7 s" in lachers[0][1] and "pour pouvoir avancer" in lachers[0][1]
+    assert "(3 pierres)" in lachers[0][1]                # une seule pile : le moins possible
+    assert 36.0 < lachers[0][0] < 45.0                   # l'adversaire s'est garé vers 31 s
+    assert s["porte"] and s["construction"] >= 50 and s["retour"] == 10
+    assert not partie.deleste                            # posé pour avancer : la partie a continué
+
+
+def test_lacher_pour_avancer_ne_prend_aucune_zone():
+    """Une pile posée par terre pour avancer ne doit prendre aucune zone encore libre (elle fermerait
+    la porte ou condamnerait une tour), ni tomber dans la salle du trône (le robot ne pourrait plus y
+    rentrer en entier). S'il n'a pas la place là où il est, le robot glisse de 10 à 30 cm en ligne
+    droite, sans tourner, pour la poser à côté. Pour rentrer à la fin du match, l'ancienne règle
+    reste : seul le score ne doit pas baisser."""
+    p = Partie(ConducteurSimule((1000, 1000, 0)), "jaune", journal=lambda s: None)
+    p.demarrer(t=0.0)
+    m = p.monde
+    m.prendre("gauche_arriere", [x.id for x in m.carriere("bord_haut_750")], (1000, 1000, 0))
+    g = ("gauche_arriere",)
+    dehors = (1500.0, 1000.0, 0.0)                       # au milieu de la table : rien ne gêne
+    r = p._ou_lacher(m, dehors, g)
+    assert r is not None and r["P"] is dehors and len(r["ids"]) == 3
+    assert not r["w"].portees() and m.portees()          # le monde imaginé, pas le vrai
+    sur_la_porte = (1020.0, 775.0, 0.0)                  # la pile tomberait sur la zone de la porte
+    assert p._lacher(m.copie(), sur_la_porte, g, True) is None
+    assert p._lacher(m.copie(), sur_la_porte, g, False) is not None
+    r = p._ou_lacher(m, sur_la_porte, g)
+    assert r is not None and r["P"] is not sur_la_porte  # posée à côté, après une glissade
+    assert math.hypot(r["P"][0] - 1020.0, r["P"][1] - 775.0) <= 300 * math.sqrt(2) + 1 and r["P"][2] == 0.0
+    assert "P" not in r["w"].score(None)["occupees"]
+    chez_nous = (420.0, 775.0, 0.0)                      # la pile tomberait dans la salle du trône
+    assert p._lacher(m.copie(), chez_nous, g, True) is None
+    assert p._lacher(m.copie(), chez_nous, g, False) is not None
+
+
+def test_autre_point_d_approche_pres_de_l_adversaire_gare():
+    """Le point d'approche d'une place (10 cm avant, pour une pile de mur) est choisi sans regarder
+    l'adversaire. S'il passe à moins de 3 cm de l'adversaire garé, la même place s'aborde de plus près
+    (7,5 puis 5 cm). Vu chez Jean le 03/12/2026 : un recul de 10 cm passait à 2 cm de l'adversaire, et
+    le mur n'était jamais posé. Tant que l'adversaire roule, rien ne change : s'approcher de lui par un
+    autre côté finirait en contact."""
+    p = Partie(ConducteurSimule((1000, 1000, 0)), "jaune", journal=lambda s: None)
+    p.demarrer(t=0.0)
+    m = p.monde
+    m.prendre("gauche_arriere", [x.id for x in m.carriere("bord_haut_750")], (1000, 1000, 0))
+    a = Action("poser", "gauche_arriere", "B2", titre="Mur B2")
+    o = p._poses(m, a)[0]
+    assert o["P"] == pytest.approx((420, 1375, 0)) and o["Q"] == pytest.approx((420, 1275, 0))
+    for y, approche in ((915, 100), (935, 75), (975, 50), (1015, None)):
+        m.placer_adversaire(420, y, 0)
+        p._lire(m)
+        if approche == 100:                              # assez loin : le point habituel convient
+            assert p.planif.troncon(o["Q"], o["P"], 0.0, o["ex"], m.marges["arret_adversaire"])
+            continue
+        assert not p.planif.troncon(o["Q"], o["P"], 0.0, o["ex"], m.marges["arret_adversaire"])
+        o2 = p._autre_approche(m, a, o)
+        if approche is None:                             # trop près : cette place attendra
+            assert o2 is None
+        else:
+            assert o2["P"] == o["P"] and o2["Q"] == pytest.approx((420, 1375 - approche, 0))
 
 
 # ---------------------------------------------------------------------- garde

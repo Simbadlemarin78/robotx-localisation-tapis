@@ -123,6 +123,14 @@ autres restent dans l'ordre.
 | Pour rentrer : le centre de la salle du trône, ou une place décalée de 5 ou 10 cm où le corps du robot tient tout entier | chargé, il ne tenait pas toujours au centre, et finissait à moitié rentré (5 points) |
 | Chargé, il ne peut pas rentrer, mais vide il passerait : quand il reste juste le temps (lâchers et chemin comptés, plus 3 s), poser par terre ce qui l'empêche de passer, le moins de pierres possible, puis rentrer | ces pierres ne rapporteraient plus rien ; le retour vaut 10 points |
 | Une pierre posée par terre ne doit pas faire baisser le score ; le robot s'en écarte comme après une pose | tombée dans une zone déjà construite, elle pouvait défaire une porte |
+| Bloqué depuis 7 s (rien de possible, adversaire garé) : poser par terre ce qui empêche d'avancer, un emplacement à la fois, le moins de pierres possible, seulement si une pose redevient possible ensuite (tout de suite, ou après 2 actions au plus : une prise, un quart de tour de la came). La décision est rejouée à blanc avant de lâcher | règle de Jean (03/12/2026) : chargé d'une pile de trop, le robot attendait jusqu'à la fin alors qu'il avait la place d'en poser d'autres |
+| Une pile posée par terre pour avancer ne prend aucune zone libre et ne tombe pas dans la salle du trône ; sans place là où il est, le robot glisse de 10 à 30 cm en ligne droite pour la poser à côté | elle fermerait la porte, condamnerait une tour ou empêcherait de rentrer en entier |
+| Le robot ne lâche rien si une pose reste possible et laisse autant de points à marquer, même celle qu'il ne ferait qu'après 12 s parce qu'elle coûte au plan | au banc, il lâchait à 7 s une pile de mur qu'il aurait posée à 12 s : 8 points perdus |
+| Le robot ne lâche pas une pile pour une pose qui l'enfermerait dehors, tant que vide il pourrait encore rentrer | 8 points de mur gagnés, les 10 du retour perdus |
+| Poser par terre pour rentrer, à la fin du match : la même glissade de 10 à 30 cm quand il n'a pas la place là où il est | sans place sur le côté, il restait dehors |
+| Point d'approche d'une place trop près de l'adversaire garé (moins de 3 cm) : la même place s'aborde de plus près ou de plus loin. Pas quand il roule | un recul de 10 cm passait à 2 cm de lui, et le mur n'était jamais posé |
+| La prise que le plan prévoit dans une carrière reste proposée même avant la fin du premier voyage | bloqué, le robot peut commencer le second voyage par les pierres du milieu |
+| Pierre du linteau à bord : les 2 pierres des bouts de la came sont pour les piliers. En poser une sur une tour compte comme une perte de 21 points | le linteau pris, puis 2 tours posées, et plus de porte |
 | Adversaire collé à nous (moins de 3 cm) : s'écarter de 16 cm, sinon de 11, 7 ou 4 cm, même au milieu d'un recul | sinon aucun chemin ne part de là |
 | Adversaire contre la pile à prendre : ne pas la prendre ; après 1 s, autre chose | y mettre la pince, ce serait le toucher |
 | Pile entière prise : le robot peut repartir dans n'importe quelle direction | ne pas attendre que l'adversaire libère le recul |
@@ -131,7 +139,8 @@ autres restent dans l'ordre.
 
 Le code : `_decider`, `_choix`, `_suite`, `_perte_plan`, `_essayer`,
 `_pourra_deposer`, `_pourra_rentrer`, `_pourra_sortir`, `_degager`,
-`_delester`, `_lacher`, `_rentrerait`, `_porte_dabord`,
+`_delester`, `_lacher`, `_lacher_pour_avancer`, `_ou_lacher`, `_avancerait`,
+`_rentre_vide`, `_autre_approche`, `_rentrerait`, `_porte_dabord`,
 `_porte_avant_retour`, `_finir_porte` et `_barre` dans
 [partie.py](partie.py) ;
 `poses_retour` dans [strategie.py](strategie.py) ; `bord_depart` dans
@@ -218,13 +227,34 @@ Les points montent aux niveaux 2, 3 et 4 (+ 1,4 ± 0,2 sur l'ensemble ;
 bougent pas : le robot est plus malin, il n'est ni plus rapide ni plus fluide.
 Les essais rejetés et ce qui bloque encore sont dans `simulateur/README.md`.
 
+Étape 12 puis étape 13 (bloqué depuis 7 s, le robot pose par terre ce qui
+l'empêche d'avancer ; demande de Jean après 4 matchs du simulateur où le robot
+attendait alors qu'il avait la place) :
+
+| Niveau | Points | À l'arrêt, dehors | À l'arrêt, à la maison | Rentré (sur 100) |
+|---|---|---|---|---|
+| 1. il reste chez lui | 89,0 puis 89,0 | 0,0 s puis 0,0 s | 0,0 s puis 0,0 s | 100 puis 100 |
+| 2. il s'avance jusqu'au milieu | 87,0 puis 87,0 | 0,4 s puis 0,4 s | 0,0 s puis 0,0 s | 98 puis 98 |
+| 3. il traverse toute la table | 56,4 puis 57,4 | 10,9 s puis 8,7 s | 1,9 s puis 2,6 s | 81 puis 85 |
+| 4. il vient nous gêner devant notre château | 53,8 puis 53,8 | 17,0 s puis 17,0 s | 4,8 s puis 4,0 s | 78 puis 68 |
+| 5. il se gare dans notre zone | 37,6 puis 39,6 | 35,3 s puis 31,3 s | 4,0 s puis 5,3 s | 49 puis 46 |
+| Les 600 matchs | 64,8 puis 65,4 | 12,7 s puis 11,5 s | 2,1 s puis 2,4 s | 81 puis 80 |
+
+Le robot attend moins dehors (− 1,2 ± 0,3 s par match) et marque un peu plus
+(+ 0,6 ± 0,2 point), aux niveaux 3 et 5 ; 53 matchs font mieux, 24 moins bien.
+Le niveau 4 ne gagne rien et le robot y rentre moins souvent (78 puis
+68 matchs sur 100) : il travaille plus longtemps dehors, et l'adversaire vient
+se garer devant notre porte avant qu'il rentre. Les 6 matchs de Jean : 26, 36,
+30, 18, 46 et 36 points, puis 26, 46, 44, 63, 46 et 52. Le détail et les
+essais rejetés sont dans `simulateur/README.md`.
+
 ## Limites connues
 
 - **Le robot s'arrête encore quand l'adversaire vient de notre côté.** Sur le
-  banc gradué (étape 12, 600 matchs), il reste arrêté hors de sa salle du
-  trône 11 s par match au niveau 3, 17 s au niveau 4, 35 s au niveau 5 ;
-  34 matchs sur 100 ont un arrêt de plus de 10 s dehors, et 88 sur 100 au
-  niveau 5. L'étape 12 n'y a rien changé. Presque tout ce temps, le robot dit
+  banc gradué (étape 13, 600 matchs), il reste arrêté hors de sa salle du
+  trône 9 s par match au niveau 3, 17 s au niveau 4, 31 s au niveau 5 ;
+  31 matchs sur 100 ont un arrêt de plus de 10 s dehors, et 78 sur 100 au
+  niveau 5 (étape 12 : 11, 17 et 35 s ; 34 et 88 matchs). Presque tout ce temps, le robot dit
   « aucune action possible » : l'adversaire est garé sur ce qui reste à
   construire ou devant notre porte. Une partie de ce temps vient du banc :
   son adversaire reste figé contre notre robot après un contact. Avec un
@@ -239,24 +269,46 @@ Les essais rejetés et ce qui bloque encore sont dans `simulateur/README.md`.
   l'adversaire vient se garer devant notre porte ou roule dans la carrière
   visée, et le robot ne pose plus rien ou ne rentre pas (68 points puis 50).
   59 matchs en gagnent.
+- **Le robot rentre moins souvent au niveau 4 depuis l'étape 13** (78 puis
+  68 matchs sur 100). Sur les 600 matchs, 23 retours perdus et 13 gagnés ;
+  dans 10 des 23, le match gagne quand même des points. Le robot construit
+  plus longtemps au lieu d'attendre dans sa salle du trône, et l'adversaire
+  vient se garer devant notre porte.
+- **Poser par terre pour avancer est un pari.** Une pile de mur lâchée, c'est
+  8 points perdus si l'adversaire s'en va juste après (24 matchs sur 600
+  perdent des points à l'étape 13, 53 en gagnent).
+- **Passage étroit devant la porte.** Le calcul de chemin se fait sur une
+  grille : dans un passage de 428 mm, où le robot (382 mm environ) passerait,
+  il ne trouve pas de chemin (il lui faut 432 mm). Match de Jean du 03/12,
+  rapport à 83 s : 46 points, pareil qu'à l'étape 12.
+- **Lâcher de fin de match annoncé puis annulé** (défaut de l'étape 11,
+  trouvé à l'étape 13, pas encore corrigé). L'heure de rentrer passée, le
+  lâcher « pour rentrer » fait sur place est annulé au pas suivant et relancé
+  chaque seconde jusqu'à la fin. De même, arrêté au milieu d'un recul que
+  l'adversaire barre, le robot prévoit de lâcher au bout de ce recul, qu'il ne
+  peut pas finir.
 - **Adversaire garé dans notre porte ou juste devant.** Le robot chargé
   mesure jusqu'à 660 x 560 mm : il ne passe plus. Il pose ce qu'il peut, il
   attend, et à la fin il pose par terre ce qui l'empêche de rentrer. Cela ne
   suffit pas dans trois cas : même vide il ne passe pas (l'adversaire devant
   la porte, et les carrières qui restent ferment les autres passages) ; la pile lâchée barrerait son propre chemin (match 2 de Jean) ;
   enfermé dans sa cour, il ne peut pas s'écarter de la pile lâchée sans
-  frôler l'adversaire. Les 3 matchs de Jean : 26 points (rentré), 36 et 30
-  (pas rentré), soit 31 de moyenne contre 35 à l'étape 8 : le robot charge
-  15 pierres avant de poser, et il est plus encombrant quand l'adversaire
-  arrive. Adversaire garé en (900, 1000) ou (900, 1300) : 26 points, rentré.
+  frôler l'adversaire. Les 3 matchs de Jean du 02/12 : 26 points (rentré), 46
+  (rentré) et 44 (pas rentré) à l'étape 13, contre 26, 36 et 30 à l'étape 12 :
+  le robot charge 15 pierres avant de poser, et il est plus encombrant quand
+  l'adversaire arrive. Adversaire garé en (900, 1000) ou (900, 1300) :
+  26 points, rentré.
 - **Poser par terre est un pari.** Le robot le fait au dernier moment, mais si
   l'adversaire s'en va juste après, ces pierres sont perdues (1 match du banc
   gradué : 36 points à l'étape 9, 30 à l'étape 11).
-- **Adversaire garé contre notre château, en (900, 700).** Il ne reste que
-  des tours à poser, et l'endroit où tourner la came est à 30 mm de lui : le
-  robot, vide, attend dans sa salle du trône (34 points). Un essai avec un
-  second endroit a donné une tour de plus, mais le robot ne pouvait plus
-  rentrer (30 points) : pas gardé.
+- **Adversaire garé contre notre château, en (900, 700) : 26 points à
+  l'étape 13, 34 à l'étape 12.** Bloqué, le robot commence maintenant par la
+  carrière du centre ; son plan passe ensuite, il charge sa came, qui ne sert
+  à rien à cet endroit (l'endroit où la tourner est à 30 mm de l'adversaire) ;
+  avec 2 piles à gauche et la came pleine, il n'entre plus dans sa cour pour
+  le mur du fond, et les pierres lâchées barreraient son propre chemin. C'est
+  la seule des 18 places d'adversaire immobile du vérificateur qui perd des
+  points ; 4 en gagnent (34 puis 52, 52 puis 58, 30 puis 60, 54 puis 60).
 - **Adversaire qui vient se coller au robot et n'en bouge plus.** Le robot
   s'écarte s'il a la place. Coincé contre une carrière et le bord de la table,
   il attend (1 match du banc sur 80 : 0 point).
@@ -269,10 +321,20 @@ Les essais rejetés et ce qui bloque encore sont dans `simulateur/README.md`.
 - **Pierres frôlées** : 4 dans les 102 matchs (2 en prenant une pile, 2 en
   posant). À chaque fois, la position mesurée était fausse de 13 à 22 mm à cet
   instant, plus que les 5 à 10 mm attendus.
-- **Calcul** : sur le PC, une décision prend moins de 0,15 s quand le robot
-  suit son plan, et jusqu'à 1,5 s quand il doit le quitter ou qu'il cherche
-  quoi poser par terre (robot arrêté à ce moment-là) ; 1,8 s mesuré le 03/12,
-  le PC faisant d'autres calculs en même temps. Pas mesuré sur le Pi.
+- **Calcul : trop lent pour le Pi tel quel.** Sur le PC, une décision prend
+  moins de 0,15 s quand le robot suit son plan. Quand l'adversaire le bloque,
+  c'est bien plus : mesuré le 03/12, PC au repos, adversaire immobile en
+  (1500, 700), la décision la plus longue prend 9,8 s (2,8 s à l'étape 12),
+  et 4 décisions sur 30 dépassent 2 s. Presque tout ce temps vérifie, pour
+  chaque pose essayée, que le robot pourra ressortir ensuite : une recherche
+  de chemin dans un monde imaginé, 0,2 s chacune, jusqu'à 46 par décision.
+  Chercher quoi poser par terre ajoute 2 à 3,5 s. Autres mesures : 4,8 s en
+  (1200, 700), 4,5 s en (900, 1300), 1 à 3,6 s dans les matchs de Jean. Le
+  simulateur (JavaScript) est 3 fois plus rapide : 2,9 s au plus. Pas mesuré
+  sur le Pi, qui serait 2 à 3 fois plus lent que ce PC : à réduire avant
+  d'y mettre ce code (garder en mémoire les réponses tant que rien ne
+  bouge, écarter d'abord les cas sans issue avec la carte des zones
+  reliées).
 - **Hypothèses à confirmer sur le vrai mécanisme** : 0,6 s pour prendre ou
   poser, 1 s pour le quart de tour de la came, une glissière de linteau qui
   sort de 12 cm.
