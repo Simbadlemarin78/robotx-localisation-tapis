@@ -420,16 +420,15 @@ Ce qui n'est pas réglé :
 - **Poser par terre pour avancer est un pari.** Une pile de mur lâchée, c'est
   8 points perdus si l'adversaire s'en va juste après. 24 matchs sur 600
   perdent des points.
-- **Temps de calcul : trop long pour le Pi tel quel.** Mesuré PC au repos,
-  adversaire immobile en (1500, 700) : la décision la plus longue prend 2,9 s
-  dans le simulateur (1,1 s à l'étape 12) et 9,8 s en Python (2,8 s à
-  l'étape 12). Presque tout ce temps vérifie, pour chaque pose essayée, que
-  le robot pourra ressortir ensuite : une recherche de chemin dans un monde
-  imaginé, 0,2 s chacune en Python, jusqu'à 46 par décision ; dans ce match,
-  le robot de l'étape 13 se retrouve dans une situation où presque rien ne
-  passe. Chercher quoi lâcher ajoute 2 à 3,5 s. Le banc ne le voit pas : le temps du match ne
-  coule pas pendant une décision. À réduire avant de mettre ce code sur le
-  Pi.
+- **Temps de calcul : long quand l'adversaire bloque.** Presque tout ce temps
+  vérifie, pour chaque pose essayée, que le robot pourra ressortir ensuite :
+  une recherche de chemin dans un monde imaginé, jusqu'à 46 par décision ;
+  adversaire immobile en (1500, 700), le robot de l'étape 13 se retrouve dans
+  une situation où presque rien ne passe. Le banc ne le voit pas : le temps du
+  match ne coule pas pendant une décision. Réduit à l'étape 14, voir
+  ci-dessous. Les durées notées ici d'abord (9,8 s en Python, 2,9 s dans le
+  simulateur) avaient été mesurées sur un PC ralenti, batterie presque vide ;
+  PC branché, la même décision prenait 3,4 s en Python.
 - **Défaut trouvé pendant cette étape, pas corrigé ici** (il date de
   l'étape 11). L'heure de rentrer passée, le robot annonce « chargé, je ne
   peux pas rentrer : je pose par terre », et ce lâcher est annulé au pas
@@ -444,6 +443,45 @@ Ce qui n'est pas réglé :
   mieux, au lieu d'attendre 12 s. Les 6 matchs de Jean restent pareils. Faite
   aussi quand l'adversaire roule, elle redonne le match à 16 points du
   tableau ci-dessus. Pas encore passée au banc.
+
+### Étape 14 (03/12/2026) : les mêmes décisions, calculées plus vite
+
+Avant l'essai sur le Pi : raccourcir les décisions sans en changer une seule.
+Il n'y a pas de tableau avant et après par niveau, il serait le même à la
+virgule près : le banc de 6 tirages rejoué avec le nouveau `moteur.js` donne
+**636 matchs identiques à ceux de l'étape 13, un par un** (les 600 du banc et
+les 6 matchs de Jean à chaque tirage). La référence du banc reste donc
+`bancs/tirages/etape13_g*.json`.
+
+Ce qui change dans `moteur.js` : `planifier` garde chaque réponse, rangée
+sous tout ce dont elle dépend sans rien arrondir (pièces du robot, obstacles,
+adversaire quand la recherche en tient compte, départ, buts, marges,
+options), et ne refait pas une recherche déjà faite. La recherche elle-même
+est dans `chercher`. Dans un match où l'adversaire bloque, 262 demandes de
+chemin n'en font que 75 différentes. Le code Python reçoit la même réserve et
+deux accélérations de plus (lignes droites sans espoir, carte des places
+libres), expliquées dans `jeu/README.md` avec toutes les durées.
+
+Décision la plus longue du match, adversaire immobile, PC branché, étape 13
+puis étape 14 :
+
+| Adversaire en | Simulateur (JavaScript) | Robot (Python) |
+|---|---|---|
+| (1500, 700) | 1,5 s puis **0,35 s** | 3,4 s puis **0,5 s** |
+| (1200, 700) | 0,71 s puis 0,67 s | 1,6 s puis 0,8 s |
+| (900, 1300) | 0,65 s puis 0,65 s | 1,9 s puis 1,1 s |
+| (900, 700) | 0,83 s puis 0,59 s | 1,7 s puis 1,3 s |
+| (1200, 1300) | 0,37 s puis 0,40 s | 1,05 s puis 0,98 s |
+
+Une mesure par case : un écart de moins de 10 % ne veut rien dire. Les pics
+venaient des questions répétées, ils ont disparu. Ce qui reste, autour d'une
+seconde en Python, ce sont des questions nouvelles : choisir où se placer
+parmi plusieurs centaines de positions, chercher quoi poser par terre. Pas
+encore mesuré sur le Pi.
+
+Ces durées dépendent de l'état du PC : sur batterie presque vide, le même
+calcul est 3 fois plus lent. Pour comparer deux versions, les mesurer l'une
+après l'autre, PC branché, sans rien d'autre qui tourne.
 
 ### De combien une moyenne bouge toute seule
 
@@ -537,10 +575,11 @@ python -m simulateur.verifier --court
 python -m simulateur.verifier
 ```
 
-La première joue 7 matchs (2 à 3 minutes), la seconde 41 (35 minutes). Le
-03/12/2026, à la fin de l'étape 13 : **mêmes gestes et mêmes points dans
-41 matchs sur 41**, dont les 6 matchs de Jean, et des cartes de cases libres
-identiques. Les pierres posées par terre, pour rentrer ou pour avancer,
+La première joue 7 matchs (2 à 3 minutes), la seconde 41 (35 minutes à
+l'étape 13 ; un quart d'heure environ depuis l'étape 14, PC branché). Le
+03/12/2026, à la fin de l'étape 13 puis de l'étape 14 : **mêmes gestes et
+mêmes points dans 41 matchs sur 41**, dont les 6 matchs de Jean, et des cartes
+de cases libres identiques. Les pierres posées par terre, pour rentrer ou pour avancer,
 comptent comme un geste. Trois matchs ajoutés à l'étape 12 : la pierre du
 linteau prise dans une autre carrière, la porte posée avant la tour, le second
 voyage retardé. Trois à l'étape 13 : les matchs de Jean du 03/12.
