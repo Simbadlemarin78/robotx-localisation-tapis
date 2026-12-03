@@ -113,6 +113,11 @@ autres restent dans l'ordre.
 | Avant de prendre une pile : vérifier qu'il pourra encore la poser | plus le robot est chargé, moins il passe |
 | Avant de poser : vérifier qu'il pourra ressortir de là, et rentrer si l'adversaire est garé près de notre porte | il s'était enfermé derrière sa propre tour |
 | La zone de la porte se pose en dernier, et de l'intérieur | elle ferme le château |
+| La pierre du linteau : si l'adversaire est sur la carrière prévue, le robot la prend dans une autre, une fois sa came chargée | sans elle, la porte vaut 2 points au lieu de 23 |
+| Les piliers sans la pierre du linteau comptent comme une perte de 21 points tant qu'il reste le temps d'aller la chercher (le détour, 13 s pour la porte, le retour) | ils fermaient la porte pour 2 points |
+| Pierre du linteau à bord et temps compté : la porte (23 points) avant la dernière tour (6 points). Le compte : le chemin jusqu'à la tour, la pose, 1,5 s, 10 s pour la porte, le retour ; 3 s de plus si l'adversaire roule à moins de 1,2 m de la place de la tour | la tour se pose de dehors, à découvert : gêné là, le robot perdait la porte |
+| La porte commencée se finit avant de rentrer, s'il en reste le temps | 21 points contre 10 pour le retour |
+| Adversaire immobile, déjà plus près que la marge : seul un mouvement qui en rapproche est refusé | tout chemin qui partait de là était refusé, et le robot attendait qu'il parte |
 | Une action que l'adversaire gêne : se rapprocher en attendant, jusqu'à 250 mm de lui | être prêt quand il part |
 | Rien de possible pendant 8 s : rentrer attendre dans la salle du trône, et y rester tant que l'adversaire n'a pas bougé ; dans les 25 dernières secondes, rentrer tout de suite | le retour vaut 10 points ; sinon il faisait la navette |
 | Pour rentrer : le centre de la salle du trône, ou une place décalée de 5 ou 10 cm où le corps du robot tient tout entier | chargé, il ne tenait pas toujours au centre, et finissait à moitié rentré (5 points) |
@@ -126,7 +131,9 @@ autres restent dans l'ordre.
 
 Le code : `_decider`, `_choix`, `_suite`, `_perte_plan`, `_essayer`,
 `_pourra_deposer`, `_pourra_rentrer`, `_pourra_sortir`, `_degager`,
-`_delester`, `_lacher` et `_rentrerait` dans [partie.py](partie.py) ;
+`_delester`, `_lacher`, `_rentrerait`, `_porte_dabord`,
+`_porte_avant_retour`, `_finir_porte` et `_barre` dans
+[partie.py](partie.py) ;
 `poses_retour` dans [strategie.py](strategie.py) ; `bord_depart` dans
 [planificateur.py](planificateur.py).
 
@@ -191,15 +198,47 @@ Le robot rentre plus souvent (79 matchs sur 100 au lieu de 67) et attend 4 s
 de moins dehors par match. Les points bougent peu (+ 1,6). Le détail, le
 second tirage et ce qui bloque encore sont dans `simulateur/README.md`.
 
+Étape 11 puis étape 12 (la porte du château n'est plus laissée de côté).
+Depuis l'étape 12, chaque version joue les 100 adversaires avec 6 tirages de
+l'erreur de position, soit 600 matchs (`node simulateur/banc_tirages.cjs`) ;
+c'est pourquoi les chiffres de l'étape 11 diffèrent un peu de ceux du tableau
+du dessus :
+
+| Niveau | Points | À l'arrêt, dehors | À l'arrêt, à la maison | Rentré (sur 100) |
+|---|---|---|---|---|
+| 1. il reste chez lui | 89,0 puis 89,0 | 0,0 s puis 0,0 s | 0,0 s puis 0,0 s | 100 puis 100 |
+| 2. il s'avance jusqu'au milieu | 85,2 puis 87,0 | 0,3 s puis 0,4 s | 0,0 s puis 0,0 s | 99 puis 98 |
+| 3. il traverse toute la table | 53,4 puis 56,4 | 10,8 s puis 10,9 s | 1,8 s puis 1,9 s | 78 puis 81 |
+| 4. il vient nous gêner devant notre château | 51,7 puis 53,8 | 17,6 s puis 17,0 s | 4,8 s puis 4,8 s | 77 puis 78 |
+| 5. il se gare dans notre zone | 37,6 puis 37,6 | 35,3 s puis 35,3 s | 4,0 s puis 4,0 s | 49 puis 49 |
+| Les 600 matchs | 63,4 puis 64,8 | 12,8 s puis 12,7 s | 2,1 s puis 2,1 s | 81 puis 81 |
+
+Les points montent aux niveaux 2, 3 et 4 (+ 1,4 ± 0,2 sur l'ensemble ;
+59 matchs font mieux, 21 moins bien). Le temps à l'arrêt et les retours ne
+bougent pas : le robot est plus malin, il n'est ni plus rapide ni plus fluide.
+Les essais rejetés et ce qui bloque encore sont dans `simulateur/README.md`.
+
 ## Limites connues
 
 - **Le robot s'arrête encore quand l'adversaire vient de notre côté.** Sur le
-  banc gradué (étape 11), il reste arrêté hors de sa salle du trône 14 s par
-  match au niveau 3, 19 s au niveau 4, 34 s au niveau 5 ; 37 matchs sur 100
-  ont un arrêt de plus de 10 s dehors (32 à l'étape 8, 39 à l'étape 9), et au
-  niveau 5 c'est 18 matchs sur 20, comme à l'étape 9. Presque tout ce temps,
-  le robot dit « aucune action possible » : l'adversaire est garé sur ce qui
-  reste à construire ou devant notre porte.
+  banc gradué (étape 12, 600 matchs), il reste arrêté hors de sa salle du
+  trône 11 s par match au niveau 3, 17 s au niveau 4, 35 s au niveau 5 ;
+  34 matchs sur 100 ont un arrêt de plus de 10 s dehors, et 88 sur 100 au
+  niveau 5. L'étape 12 n'y a rien changé. Presque tout ce temps, le robot dit
+  « aucune action possible » : l'adversaire est garé sur ce qui reste à
+  construire ou devant notre porte. Une partie de ce temps vient du banc :
+  son adversaire reste figé contre notre robot après un contact. Avec un
+  adversaire qui recule, le même code s'arrête 10,4 s par match au lieu de
+  12,9 (voir `simulateur/README.md`).
+- **Faire la porte d'abord coûte la tour T4.** La tour T4 se pose de dehors ;
+  la porte fermée, le robot est dedans. Quand le temps est compté, le match
+  finit à 83 points au lieu de 89 (retard de 8 s devant une tour : 83 points,
+  rentré à 93,5 s).
+- **Aller chercher la pierre du linteau est un pari.** Sur le banc, 21 matchs
+  sur 600 perdent des points à l'étape 12 : le robot part chercher la pierre,
+  l'adversaire vient se garer devant notre porte ou roule dans la carrière
+  visée, et le robot ne pose plus rien ou ne rentre pas (68 points puis 50).
+  59 matchs en gagnent.
 - **Adversaire garé dans notre porte ou juste devant.** Le robot chargé
   mesure jusqu'à 660 x 560 mm : il ne passe plus. Il pose ce qu'il peut, il
   attend, et à la fin il pose par terre ce qui l'empêche de rentrer. Cela ne
@@ -225,12 +264,15 @@ second tirage et ce qui bloque encore sont dans `simulateur/README.md`.
   avec un adversaire en mouvement : 123 fois il rentre dans notre robot arrêté,
   80 fois dans notre robot qui roule. Notre robot le touche 17 fois par son
   propre mouvement, toujours dans les 5 s qui suivent un choc venu de lui.
+  Sur le banc gradué (étape 12, pour 100 matchs) : 89, 69 et 15 fois, comme à
+  l'étape 11. Rien de mesurable n'a été trouvé pour les réduire.
 - **Pierres frôlées** : 4 dans les 102 matchs (2 en prenant une pile, 2 en
   posant). À chaque fois, la position mesurée était fausse de 13 à 22 mm à cet
   instant, plus que les 5 à 10 mm attendus.
 - **Calcul** : sur le PC, une décision prend moins de 0,15 s quand le robot
   suit son plan, et jusqu'à 1,5 s quand il doit le quitter ou qu'il cherche
-  quoi poser par terre (robot arrêté à ce moment-là). Pas mesuré sur le Pi.
+  quoi poser par terre (robot arrêté à ce moment-là) ; 1,8 s mesuré le 03/12,
+  le PC faisant d'autres calculs en même temps. Pas mesuré sur le Pi.
 - **Hypothèses à confirmer sur le vrai mécanisme** : 0,6 s pour prendre ou
   poser, 1 s pour le quart de tour de la came, une glissière de linteau qui
   sort de 12 cm.

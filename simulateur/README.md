@@ -20,6 +20,7 @@ node simulateur/jouer.cjs rejouer rapport.json
 | `jouer.cjs` | joue ou rejoue un match sans page |
 | `verifier.py` | compare `moteur.js` au code du robot |
 | `banc_niveaux.cjs`, `bancs/` | banc gradué : 100 matchs en 5 niveaux, du plus facile au plus dur, et les résultats gardés pour chaque version |
+| `banc_tirages.cjs`, `bancs/tirages/` | le banc gradué joué avec 6 tirages (600 matchs), et la comparaison de deux versions match par match avec son incertitude |
 | `arrets.cjs` | pourquoi le robot est arrêté : rejoue les matchs du banc gradué et classe chaque arrêt de plus de 3 s par cause |
 | `banc.cjs` | premier banc : 102 matchs par sorte d'adversaire (aucun, garé, au hasard, vient gêner) |
 | `retours/` | les matchs de Jean (rejouables), pour vérifier qu'une faille corrigée le reste |
@@ -59,6 +60,33 @@ node simulateur/banc_niveaux.cjs --comparer etape11 etape12
 Les résultats sont gardés dans `simulateur/bancs/`, un fichier par version.
 `--voir etape11` réaffiche un résultat, `-v` ajoute le détail match par match,
 `--moteur fichier.js` joue avec une autre version de `moteur.js`.
+
+**Pour décider si un changement est gardé : 6 tirages.** Un match dépend du
+tirage de l'erreur de position : sur un seul tirage (100 matchs), la moyenne
+bouge toute seule d'un demi-point. `banc_tirages.cjs` joue les mêmes
+100 adversaires avec 6 tirages (600 matchs, 16 matchs à la fois, 7 à
+10 minutes) et compare deux versions match par match.
+
+[PC] Jouer les 600 matchs avec le code actuel et garder le résultat sous un
+nom :
+
+```
+node simulateur/banc_tirages.cjs --nom etape13
+```
+
+[PC] Comparer avec la version d'avant (immédiat) :
+
+```
+node simulateur/banc_tirages.cjs --comparer etape12 etape13
+```
+
+Il affiche le tableau par niveau, puis l'écart sur tous les matchs avec son
+incertitude, par exemple « points + 1,4 ± 0,2 ». **Règle depuis l'étape 12 :
+un changement n'est gardé que si l'écart vaut au moins 2 fois son
+incertitude, et qu'aucune autre colonne ne recule.** `-v` liste les matchs qui
+changent, `--moteur fichier.js` joue une autre version de `moteur.js`. Les
+résultats sont dans `simulateur/bancs/tirages/`. Le tirage 0 est exactement le
+banc de `banc_niveaux.cjs`.
 
 Ce que le banc mesure :
 
@@ -163,6 +191,108 @@ la pile lâchée barrerait son propre chemin (match 2 de Jean), ou le robot est
 enfermé dans sa cour et ne peut pas s'écarter de la pile lâchée sans frôler
 l'adversaire.
 
+### Étape 11 puis étape 12 (03/12/2026)
+
+Demande de Jean : comparer chaque nouvelle version à la dernière sur le banc
+et ne garder que la meilleure ; aller plus vite, de manière plus fluide, être
+plus malin ; regarder ce qui n'a pas marché sur le banc et chercher une
+solution pour chaque cas.
+
+Chaque essai a joué les 600 matchs (6 tirages) et a été comparé match par
+match à la version d'avant. Résultat de ce qui est gardé :
+
+| Niveau | Points | À l'arrêt, dehors | À l'arrêt, à la maison | Coincé (sur 100) | Rentré (sur 100) |
+|---|---|---|---|---|---|
+| 1. reste chez lui | 89,0 puis 89,0 | 0,0 s puis 0,0 s | 0,0 s puis 0,0 s | 0 puis 0 | 100 puis 100 |
+| 2. s'avance jusqu'au milieu | 85,2 puis **87,0** | 0,3 s puis 0,4 s | 0,0 s puis 0,0 s | 1 puis 2 | 99 puis 98 |
+| 3. traverse toute la table | 53,4 puis **56,4** | 10,8 s puis 10,9 s | 1,8 s puis 1,9 s | 28 puis 29 | 78 puis 81 |
+| 4. vient nous gêner | 51,7 puis **53,8** | 17,6 s puis 17,0 s | 4,8 s puis 4,8 s | 53 puis 53 | 77 puis 78 |
+| 5. se gare dans notre zone | 37,6 puis 37,6 | 35,3 s puis 35,3 s | 4,0 s puis 4,0 s | 88 puis 88 | 49 puis 49 |
+| **Les 600 matchs** | 63,4 puis **64,8** | 12,8 s puis 12,7 s | 2,1 s puis 2,1 s | 34 puis 34 | 81 puis 81 |
+| Les 3 matchs de Jean | 30,7 puis 30,7 | 35 s puis 35 s | 13 s puis 13 s | 2 puis 2 (sur 3) | 1 puis 1 (sur 3) |
+
+Écart sur les 600 matchs comparés un à un : points + 1,4 ± 0,2 ; arrêt
+dehors − 0,1 ± 0,1 s ; matchs rentrés + 0,7 ± 0,7 sur 100 ; matchs coincés
++ 0,3 ± 0,5 sur 100. 59 matchs font mieux, 520 pareil, 21 moins bien. Les
+6 tirages disent la même chose : 63,4 puis 64,7 ; 63,0 puis 64,5 ; 63,2 puis
+64,9 ; 63,5 puis 64,8 ; 63,1 puis 64,4 ; 64,0 puis 65,2.
+
+- **Plus malin : oui, + 1,4 point.** Le gain vient de la porte du château
+  (23 points), que le robot ne laisse plus tomber.
+- **Plus vite, plus fluide : non.** Le temps à l'arrêt, les matchs coincés et
+  les matchs rentrés n'ont pas bougé. Le niveau 5 et les 3 matchs de Jean
+  sont exactement pareils. Aucun des essais pour s'arrêter moins n'a fait
+  mieux que l'étape 11 sur le banc (tableau ci-dessous).
+
+Ce qui est gardé :
+
+1. **La pierre du linteau se prend ailleurs.** Quand l'adversaire est sur la
+   carrière prévue, le robot prend la pierre du haut d'une autre carrière,
+   une fois sa came chargée (elle porte les 2 piliers). Avant, il posait les
+   piliers seuls : 2 points au lieu de 23.
+2. **Les piliers seuls ne ferment plus la porte trop tôt.** Tant qu'il reste
+   le temps d'aller chercher la pierre du linteau, les poser sans elle compte
+   comme une perte de 21 points. Le temps du détour est compté : aller à la
+   carrière, revenir à la porte, 13 s pour les piliers, le demi-tour et le
+   linteau, puis le retour.
+3. **La porte avant la tour quand le temps manque.** Avec la pierre du
+   linteau à bord, la porte (23 points) passe avant la dernière tour
+   (6 points) s'il ne reste pas le temps des deux. Le compte : le chemin
+   jusqu'à la tour, la pose, 1,5 s, 10 s pour la porte, le retour. Et 3 s de
+   plus si l'adversaire roule à moins de 1,2 m de la place d'où la tour se
+   pose : elle se pose de dehors, à découvert.
+4. **La porte commencée se finit.** À l'heure de rentrer, le robot finit
+   d'abord la porte s'il en a le temps (21 points contre 10 pour le retour).
+5. **Collé à un adversaire immobile, le robot peut s'en éloigner.** Avant,
+   tout chemin qui partait de là était refusé (l'adversaire était déjà plus
+   près que la marge). Maintenant, seul un mouvement qui en rapproche est
+   refusé.
+
+Les matchs ratés de l'étape 11, rangés par cause, et ce que chaque essai a
+donné (écart avec la version d'avant, 600 matchs sauf mention) :
+
+| Cause | Essai | Points | À l'arrêt, dehors | Décision |
+|---|---|---|---|---|
+| 1. Collé à l'adversaire, le robot ne s'écarte pas | point 5 ci-dessus | + 0,1 ± 0,1 | − 0,1 ± 0,1 s | gardé : rien ne recule (8 matchs mieux, 4 moins bien), mais l'écart est trop petit pour être sûr |
+| | chercher un pas d'écart dans plus de directions, en glissant le long des pierres qu'il vient de poser (2 façons) | + 0,1 ± 0,2 | 0,0 ± 0,3 s | rejeté : 51 matchs mieux, 39 moins bien. Il débloque un match (30 puis 54 points) et en bloque un autre (52 puis 13), parce que l'adversaire du banc reste figé contre nous |
+| 2. La porte : la pierre du linteau oubliée | points 1, 2 et 4, la porte avant la tour avec 10 s comptées pour la porte, le détour par une autre carrière à tout moment | + 1,0 ± 0,2 | + 0,3 ± 0,1 s | pas gardé tel quel : des points, mais plus d'arrêts et moins de retours (− 1,2 ± 0,7 sur 100) |
+| | le détour seulement une fois la came chargée, et 13 s comptées pour la porte | + 0,2 ± 0,1 | − 0,2 ± 0,1 s | gardé : les retours reviennent (+ 1,3 ± 0,5 sur 100) |
+| | 13 s avant le détour, mais 10 s une fois devant la porte | − 0,1 ± 0,1 | + 0,2 ± 0,1 s | rejeté : un match perd sa porte à chaque tirage (83 puis 56 points), l'adversaire roulait tout près |
+| | la même chose, avec 3 s de plus quand l'adversaire roule à moins de 1,2 m (point 3) | + 0,1 ± 0,0 | 0,0 s | gardé : 13 matchs mieux, aucun moins bien que les 13 s partout |
+| | ne pas faire ce détour quand l'adversaire roule à moins de 1,2 m de la carrière visée (essai fait après avoir regardé les 21 matchs qui perdent des points) | − 0,2 ± 0,1 | + 0,1 ± 0,0 s | rejeté : 2 matchs mieux, 7 moins bien |
+| 3. Patience avant une pose qui fait perdre des points (5 s) | 2 s, 3 s, 8 s (300 matchs chacun) | − 0,3 ± 0,4 ; + 0,1 ± 0,2 ; − 0,3 ± 0,2 | + 0,5 ; + 0,2 ; + 0,2 s | rejeté |
+| 4. Second voyage abandonné trop tôt (5 ou 6 matchs sur 100 finissent à 60 points entre 76 et 88 s) | y repenser dès que l'adversaire bouge pendant le retour ; rentré et vide, ne pas finir le match tant qu'une prise a encore 20 s | 0,0 ± 0,1 | 0,0 ± 0,1 s | rejeté : 6 matchs mieux, 5 moins bien. La tour T4 posée, la came ne peut plus faire son quart de tour dans la cour ; chargé, le robot ne rentre pas si l'adversaire est garé près de la porte. Il a raison d'attendre |
+| 5. Une carrière bouche le passage | compté seulement | | | 10 longs arrêts sur 63 : piste pour plus tard |
+| 6. Chocs en roulant | rien trouvé de mesurable | | | pas réglé : 70 puis 69 chocs pour 100 matchs |
+
+Ce qui n'est pas réglé :
+
+- **Le robot s'arrête autant qu'à l'étape 11** : 12,7 s par match hors de la
+  salle du trône, 34 matchs sur 100 avec un arrêt de plus de 10 s, 88 sur
+  100 au niveau 5.
+- **Faire la porte d'abord coûte la tour T4.** La tour T4 se pose de dehors ;
+  la porte fermée, le robot est dedans. Ces matchs finissent à 83 points au
+  lieu de 89 quand tout se serait bien passé, mais à 83 au lieu de 68 ou de
+  56 quand l'adversaire vient gêner.
+- **Aller chercher la pierre du linteau est un pari.** 21 matchs sur 600
+  perdent des points. Niveau 3, match 18 (3 tirages sur 6, 68 puis
+  50 points) : à 68 s le robot part chercher la pierre au centre ; à 77 s
+  l'adversaire vient se garer devant notre porte et n'en bouge plus. Le
+  robot, chargé, reste dehors jusqu'à la fin. À l'étape 11 il était déjà
+  rentré dans sa cour à ce moment-là. Niveau 2, match 11 (3 tirages sur 6,
+  68 points puis 60, 60 et 50) : à 76 s il va chercher la pierre dans une
+  carrière du côté adverse, l'adversaire y roule, le robot s'écarte
+  plusieurs fois, le touche une fois et n'a plus le temps de poser.
+- **Chocs** pour 100 matchs : notre robot touche l'adversaire 15,5 fois puis
+  15,5 ; chocs en roulant 70 puis 69 ; il nous percute à l'arrêt 91 fois
+  puis 89. Pas de changement.
+
+Pour information, le match sans adversaire dure 89,3 s. Mesuré dans le
+simulateur : avec une accélération de 480 mm/s² au lieu de 400, il durerait
+86,9 s ; avec un freinage de 400 mm/s² au lieu de 300, 87,5 s ; avec les
+deux, 84,3 s. Ce sont des réglages du vrai robot : à essayer sur la table
+avant de les mettre dans le programme.
+
 ### De combien une moyenne bouge toute seule
 
 Un match dépend du tirage de l'erreur de position : le même code, rejoué avec
@@ -183,10 +313,12 @@ les 100 matchs (39 / 40 / 38 matchs coincés), mais 25,9 / 20,3 / 28,2 s sur le
 seul niveau 4. Le nombre de fois où notre robot touche l'adversaire :
 22 / 12 / 24.
 
-Règle pratique : sur un seul niveau, un écart de moins de 7 points ou de moins
-de 8 s à l'arrêt ne prouve rien. Sur les 100 matchs, un écart de plus de
-2 points ou de plus de 1 s à l'arrêt est un vrai changement. Dans le doute,
-rejouer les deux versions avec `--graine 1000`.
+Sur un seul tirage : sur un seul niveau, un écart de moins de 7 points ou de
+moins de 8 s à l'arrêt ne prouve rien ; sur les 100 matchs, il faut plus de
+2 points ou plus de 1 s à l'arrêt. C'est trop grossier pour choisir entre
+deux réglages. Depuis l'étape 12, les décisions se prennent sur 6 tirages
+comparés match par match (`banc_tirages.cjs`, plus haut) : un écart de
+0,4 point ou de 0,3 s à l'arrêt se voit.
 
 ### Pourquoi le robot est-il arrêté ?
 
@@ -229,6 +361,17 @@ place). Un essai où il glisse le long de notre robot donne 1 point de plus et
 1 s d'arrêt de moins, à l'étape 8 comme à l'étape 9. Les comparaisons entre
 versions ne changent pas, donc le banc n'a pas été modifié.
 
+À l'étape 12, autre essai : un adversaire qui recule de 15 cm après 1,5 s de
+contact, comme un robot qui a une détection d'obstacle. Avec le même code du
+robot, sur 300 matchs : 64,7 puis 65,8 points (+ 1,1 ± 0,3), 12,9 puis 10,4 s
+à l'arrêt dehors (− 2,5 ± 0,5), 81 puis 84 % de matchs rentrés, 36 puis 31 %
+de matchs coincés. Le gain de l'étape 12 y est le même (64,5 puis 65,8
+points). **Une partie du temps à l'arrêt mesuré vient donc de cet adversaire
+figé, pas de notre robot.** Ce banc n'est pas dans le dépôt : c'est à Jean de
+dire lequel ressemble le plus aux vrais adversaires. Le changer décale tous
+les chiffres, il faudra alors rejouer l'étape 12 dessus pour repartir d'une
+base propre.
+
 Le banc joue avec `moteur.js`. Le code Python du robot prend les mêmes
 décisions tant que la comparaison ci-dessous passe.
 
@@ -242,11 +385,12 @@ python -m simulateur.verifier --court
 python -m simulateur.verifier
 ```
 
-La première joue 6 matchs (2 minutes), la seconde 35 (20 minutes). Le
-02/12/2026, à la fin de l'étape 11 : **mêmes gestes et mêmes points dans
-35 matchs sur 35**, dont les 3 matchs de Jean, et des cartes de cases libres
+La première joue 7 matchs (2 à 3 minutes), la seconde 38 (22 minutes). Le
+03/12/2026, à la fin de l'étape 12 : **mêmes gestes et mêmes points dans
+38 matchs sur 38**, dont les 3 matchs de Jean, et des cartes de cases libres
 identiques. Les pierres posées par terre pour rentrer comptent comme un
-geste.
+geste. Trois matchs ajoutés à l'étape 12 : la pierre du linteau prise dans une
+autre carrière, la porte posée avant la tour, le second voyage retardé.
 
 Pour que les deux programmes choisissent le même chemin, les coûts de chemin
 sont des multiples exacts de 1/1024 mm dans les deux. Sans cela, deux chemins

@@ -50,7 +50,10 @@ def test_gene_de_8_s_devant_une_tour():
     """L'adversaire se met 8 s là où le robot doit poser la tour T2, puis repart. Avant, le robot
     posait le mur voisin à la place : la tour du fond ne pouvait plus être posée, la came gardait une
     pierre, donc pas de porte (50 points). Maintenant il déroule la suite du plan avant de changer
-    d'ordre, et il finit le château."""
+    d'ordre, et il garde l'ordre prévu.
+    Étape 12 : avec ces 8 s de retard, tout finir laisse 2 s de marge. Le robot assure la porte
+    (23 points) avant la tour T4 (6 points) : 83 points, rentré à 93,5 s. Il ne pose pas T4 ensuite :
+    porte fermée, cette tour ne se pose plus que de dehors."""
     vu = {}
 
     def bouger(partie, t):
@@ -64,8 +67,65 @@ def test_gene_de_8_s_devant_une_tour():
     partie, cond, contacts = jouer("jaune", bouger_adversaire=bouger, bavard=False)
     s = partie.score_final
     assert vu.get("parti") and contacts == []
+    assert s["total"] == 83 and set(s["zones"]) == CHATEAU - {"T4"}
+    assert s["retour"] == 10 and partie.duree_simulee_s <= 96.0
+    assert partie.ecart_min_adversaire > 30
+
+
+def test_linteau_pris_dans_une_autre_carriere():
+    """À 58 s, l'adversaire se gare en (1750, 1650), devant la carrière où le robot devait prendre la
+    pierre du linteau, et n'en bouge plus. Avant l'étape 12, le robot oubliait cette pierre : il
+    posait la tour T4 et les piliers (2 points), fermait la porte sans linteau et rentrait à 79 s
+    avec 68 points. Maintenant il va prendre la pierre du haut d'une autre carrière et finit la
+    porte : 89 points, sans rien toucher."""
+    vu = {}
+
+    def bouger(partie, t):
+        if "la" not in vu and t >= 58.0:
+            vu["la"] = True
+            partie.placer_adversaire(1750, 1650, 0)
+
+    partie, cond, contacts = jouer("jaune", bouger_adversaire=bouger, bavard=False)
+    s = partie.score_final
+    prises = [x for _, x in partie.historique if "(face linteau) : pris" in x]
+    assert vu.get("la") and contacts == []
+    assert len(prises) == 1 and "bord haut 1750" not in prises[0]
     assert s["total"] == 89 and set(s["zones"]) == CHATEAU
     assert partie.ecart_min_adversaire > 30
+
+
+def test_la_porte_d_abord_quand_le_temps_manque():
+    """La pierre du linteau à bord et la came debout (3 pierres) : s'il reste le temps de tout faire,
+    l'ordre du plan (la tour T4, les piliers, le linteau) ; sinon les piliers d'abord, la porte vaut
+    23 points et la tour 6. La tour se pose de dehors, à découvert : si l'adversaire roule à moins de
+    1,2 m de cette place, le robot garde 3 s de marge de plus."""
+    def partie_a(t):
+        p = Partie(ConducteurSimule((1750, 1700, 90)), "jaune", journal=lambda s: None)
+        p.demarrer(t=0.0)
+        m = p.monde
+        for e, c in (("avant", "centre_haut"), ("arriere", "bord_haut_1750")):
+            ids = [x.id for x in m.carriere(c)]
+            m.prendre(e, ids if e == "avant" else ids[-1:], (1750, 1700, 90))
+        m.basculer("avant")
+        p.nominal = [a for a in p.nominal if a.type == "poser" and (a.cible in ("T4", "P"))]
+        return p, m, t
+
+    p, m, t = partie_a(60.0)                              # 40 s : le temps de tout faire
+    assert [a.cible for a in p.nominal] == ["T4", "P", "P"]
+    assert p._porte_dabord(t, (1750, 1700, 90), m) is None
+    p, m, t = partie_a(80.0)                              # 20 s : la porte d'abord
+    a = p._porte_dabord(t, (1750, 1700, 90), m)
+    assert a is not None and a.cible == "P" and a.pierre == "piliers"
+    m.poser("arriere", (1750, 1700, 90), [x.id for x in m.portees("arriere")])
+    assert p._porte_dabord(t, (1750, 1700, 90), m) is None    # sans la pierre du linteau : l'ordre du plan
+    p, m, t = partie_a(74.0)                              # 26 s : le temps de tout faire, de justesse
+    assert p._porte_dabord(t, (1750, 1700, 90), m) is None
+    m.placer_adversaire(1500, 1300, 0)                    # l'adversaire roule à 45 cm de la place de la tour
+    p.adv_fixe = False
+    a = p._porte_dabord(t, (1750, 1700, 90), m)
+    assert a is not None and a.pierre == "piliers"
+    p.adv_fixe = True                                     # garé depuis 2 s : pas de marge en plus
+    assert p._porte_dabord(t, (1750, 1700, 90), m) is None
 
 
 def test_adversaire_qui_coupe_le_chemin():

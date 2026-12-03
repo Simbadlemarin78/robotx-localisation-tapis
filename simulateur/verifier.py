@@ -3,7 +3,7 @@ Le simulateur en ligne (moteur.js) décide-t-il comme le code du robot (jeu/) ?
 
 [PC] (depuis le dossier localisation_tapis) :
   python -m simulateur.verifier            # tout (quelques minutes)
-  python -m simulateur.verifier --court    # les cartes et 6 matchs
+  python -m simulateur.verifier --court    # les cartes et 7 matchs
 
 1. Cartes de l'espace libre : mêmes cases, pour des chargements et des
    adversaires tirés au hasard.
@@ -94,7 +94,7 @@ def suivre_js(js):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--court", action="store_true", help="les cartes et 6 matchs seulement")
+    ap.add_argument("--court", action="store_true", help="les cartes et 7 matchs seulement")
     args = ap.parse_args()
     cartes()
     r = [comparer("sans adversaire, jaune", {"adversaire": None}),
@@ -115,6 +115,13 @@ def main():
         if not args.court:
             r.append(comparer(f"en mouvement no {k + 1}", {"ordres": ordres, "trajectoire": True}, suivre_js,
                               adversaire=(2750, 1000, 180)))
+    # Étape 12, la porte : la pierre du linteau prise dans une autre carrière ; les piliers avant la tour
+    # quand le temps manque ; la porte finie avant de rentrer.
+    for nom, ordres in (("linteau pris ailleurs", [[40, 1750, 1600, 0]]),
+                        ("la porte avant la tour", [[50, 1500, 1250, 0], [64, 2750, 1000, 0]]),
+                        ("second voyage retardé", [[52, 1300, 1500, 0], [70, 2750, 1000, 0]])):
+        if not args.court or nom == "la porte avant la tour":
+            r.append(comparer(nom, {"ordres": ordres, "trajectoire": True}, suivre_js, adversaire=(2750, 1000, 180)))
     for g in range(1, 2 if args.court else 5):
         r.append(comparer(f"erreur de position 5 mm, tirage {g}", {"adversaire": None, "bruit": 5, "graine": g},
                           bruit=5.0, graine=g))

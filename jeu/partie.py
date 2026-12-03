@@ -78,6 +78,10 @@ TOL_PASSAGE = (15.0, 3.0)      # mm, degrés : fin d'un chemin d'attente
 TOL_ARRIVEE = (8.0, 2.0)       # fin d'un chemin sans geste
 TOL_ACTION = (5.0, 2.0)        # pose où l'on prend / pose
 T_GESTE, T_POSE = 3.0, 6.5     # s : approche + prendre ou poser + recul ; une pose, trajet compris
+T_PORTE = 10.0                 # s : une fois devant la porte, poser les piliers, se retourner, poser le linteau
+T_PORTE_LOIN = 13.0            # s : la même chose, comptée large, avant de partir chercher au loin la pierre du linteau
+T_RISQUE, D_RISQUE = 3.0, 1200.0   # s, mm : marge de plus pour la tour avant la porte quand l'adversaire roule à moins de 1,2 m de sa place
+T_LINTEAU = 6.0                # s : des piliers posés au linteau posé
 MARGE_POSE = 8.0               # mm de jeu exigés pour dire qu'une pose reste possible (impasses)
 # Piliers de la porte : le robot peut arriver de dehors, en marche arrière, par une ligne droite de
 # 540 mm dans l'axe de la porte (8 mm au moins de chaque côté, 30 en temps normal), et s'arrêter
@@ -450,6 +454,7 @@ class Partie:
                 self._maj_exclusions()
                 # Il faut rentrer : on change de route, sauf dans la dernière ligne droite d'une prise ou d'une pose.
                 revoir = (self.mode == "match" and self.a.type != "retour" and not self._en_approche()
+                          and not self._finir_porte(t, pose)
                           and t - self.t_retour > 1.0 and t - self.t_revue_retour > 1.0)
         if revoir and self.reste(t) <= self._temps_retour(pose, t):
             with self.verrou:
@@ -496,6 +501,72 @@ class Partie:
         self.adv_vit = (vx, vy)
         m.adversaire_prevu = (Rect(adv.cx + 0.5 * vx, adv.cy + 0.5 * vy, adv.long, adv.larg, adv.cap)
                               if math.hypot(vx, vy) > 80.0 else None)
+
+    def _finir_porte(self, t, pose):
+        """La porte en cours (les piliers avec la pierre du linteau à bord, ou
+        le linteau) vaut plus que le retour (21 points contre 10) : le robot
+        ne l'abandonne pas pour rentrer tant qu'il lui reste le temps de la
+        finir."""
+        a = self.a
+        if (a is None or a.type != "poser" or a.cible != "P" or not a.pierre
+                or self.monde.emplacement_vide("arriere") or self.garde_info):
+            return False
+        d = _longueur(self.cond.conduite.reste(pose)) / (0.55 * self._vmax()) if self.cible is not None else 0.0
+        return self.reste(t) > d + T_GESTE + (T_LINTEAU if a.pierre == "piliers" else 0.0)
+
+    def _porte_avant_retour(self, t, pose, m):
+        """À l'heure de rentrer : la porte d'abord, s'il reste le temps de la finir (même raison)."""
+        if m.emplacement_vide("arriere") or self.deleste:
+            return None
+        x = "linteau" if porte_a_faire(m, "P") == "linteau" else "piliers"
+        a = next((b for b in self.nominal if b.type == "poser" and b.cible == "P" and b.pierre == x
+                  and self._faisable(m, b)), None)
+        poses = self._poses(m, a) if a is not None else []
+        if not poses:
+            return None
+        v = 0.55 * self._vmax()
+        duree = min(math.hypot(o["P"][0] - pose[0], o["P"][1] - pose[1]) / v for o in poses)
+        return a if self.reste(t) > duree + (T_PORTE if x == "piliers" else T_LINTEAU) else None
+
+    def _porte_dabord(self, t, pose, m):
+        """La porte avant la tour ? Avec la pierre du linteau à bord, renvoie
+        l'action du plan à faire d'abord : le linteau dès que ses piliers sont
+        posés ; les piliers quand il ne reste pas le temps de poser avant eux
+        la pierre du milieu de la came sur sa tour (avec 3 s de marge de plus
+        si l'adversaire roule tout près), ou quand cette tour n'a plus de
+        place. Sinon rien : l'ordre du plan (la tour, les piliers, le
+        linteau)."""
+        if m.emplacement_vide("arriere"):
+            return None
+        etat = porte_a_faire(m, "P")
+
+        def plan(x):
+            return next((b for b in self.nominal if b.type == "poser" and b.cible == "P" and b.pierre == x
+                         and self._faisable(m, b)), None)
+
+        if etat == "linteau":
+            return plan("linteau")
+        pil = plan("piliers") if etat == "piliers" else None
+        if pil is None or len(m.portees("avant")) < 3 or any(not m.emplacement_vide(e) for e in COTES):
+            return None
+        tour = next((b for b in self.nominal if b.type == "poser" and b.emplacement == "avant" and b.cible != "P"
+                     and self._faisable(m, b)), None)
+        poses = self._poses(m, tour) if tour is not None else []
+        if not poses:
+            return pil
+        v = 0.55 * self._vmax()
+
+        def tps(o):
+            return (math.hypot(o["P"][0] - pose[0], o["P"][1] - pose[1]) / v
+                    + abs(math.radians(ecart_cap(o["P"][2], pose[2]))))
+
+        o = min(poses, key=tps)
+        duree, adv = tps(o), m.adversaire
+        # La tour se pose de dehors, à découvert : si l'adversaire roule à moins de 1,2 m de cette place, il
+        # peut venir gêner (vu au banc : la porte perdue). Le robot garde alors 3 s de marge de plus.
+        risque = (adv is not None and not self.adv_fixe
+                  and math.hypot(adv.cx - o["P"][0], adv.cy - o["P"][1]) < D_RISQUE)
+        return pil if self.reste(t) < duree + T_POSE + 1.5 + T_PORTE + D_RETOUR + (T_RISQUE if risque else 0.0) else None
 
     def _en_approche(self):
         """Le robot est-il dans la dernière ligne droite d'une prise ou d'une pose ?"""
@@ -651,6 +722,12 @@ class Partie:
             return
         t_r = self.t_ret = self._temps_retour(D, t)
         if self.reste(t) <= t_r or self.deleste:                    # il est temps de rentrer (10 points)
+            porte = self._porte_avant_retour(t, D, m)
+            if porte is not None:
+                self.a_plan = porte
+                if self._essayer(t, dep, m, porte):
+                    self.t_rien = None
+                    return
             if chez_soi and self.reste(t) <= 12.0:
                 with self.verrou:
                     if self.etat == "en_cours":
@@ -679,6 +756,9 @@ class Partie:
         # possible (le quart de tour tant qu'une pile avant est à bord) attend son tour, elle n'est pas oubliée.
         ia = next((i for i, b in enumerate(self.nominal) if self._faisable(m, b)), -1)
         a = self.nominal[ia] if ia >= 0 else None
+        prio = self._porte_dabord(t, D, m)
+        if prio is not None:
+            a, ia = prio, next(i for i, b in enumerate(self.nominal) if b is prio)
         self.a_plan = a
         if a is not None and a.type == "basculer" and self._basculer_en_roulant(t, pose, dep, m, ia):
             self.t_rien, self.devie = None, False
@@ -697,8 +777,22 @@ class Partie:
 
         # Les actions du plan passent avant les autres, dans l'ordre du plan : chaque pile garde la zone prévue
         # pour elle (les piles avant des côtés d'abord, sans quoi la came ne pourrait plus faire son quart de tour).
+        # (La pierre du linteau prise dans une autre carrière que celle du plan garde le rang de la prise prévue :
+        # elle passe avant le quart de tour et les poses qui la suivent. Seulement quand la came porte déjà les
+        # piliers : avant, le robot a mieux à faire que ce détour.)
+        came_p = m.portees("avant")
+        piliers_a_bord = len(came_p) == 3 and (not came_p[0].debout or (
+            pierre_came(came_p, "gauche") is not None and pierre_came(came_p, "droite") is not None))
+
         def rang(x):
-            return next((i for i, b in enumerate(self.nominal) if b.meme(x["a"])), 10 ** 9)
+            i = next((i for i, b in enumerate(self.nominal) if b.meme(x["a"])), -1)
+            if i >= 0:
+                return i
+            if piliers_a_bord and x["a"].type == "prendre" and x["a"].emplacement == "arriere":
+                j = next((j for j, b in enumerate(self.nominal) if b.type == "prendre" and b.emplacement == "arriere"), -1)
+                if j >= 0:
+                    return j + 0.5
+            return 10 ** 9
 
         def liste():
             if "liste" not in calcule:
@@ -708,7 +802,9 @@ class Partie:
             return calcule["liste"]
 
         # Tant que le robot n'a jamais quitté le plan prévu, son ordre est le bon : inutile de le vérifier.
-        verifier = a is not None and a.type == "poser" and self.deja_devie
+        # (Les piliers sans la pierre du linteau à bord : toujours vérifié, ils ferment la porte pour 2 points.)
+        verifier = a is not None and a.type == "poser" and a is not prio and (
+            self.deja_devie or (a.pierre == "piliers" and m.emplacement_vide("arriere")))
         temps = a is None or a.type != "prendre" or self.reste(t) > T_GESTE + T_POSE * (len(m.portees()) / 3 + 1)
 
         # Ce qu'une pose coûterait : ce que _choix a vu (une zone condamnée pour ce qui est à bord), et ce
@@ -879,16 +975,31 @@ class Partie:
         return t - (min(self.t_rien, r[3]) if r is not None else self.t_rien)
 
     def _barre(self, m, l):
-        """L'adversaire (là où il est, ou là où il sera dans 0,5 s) touche-t-il ce bout de chemin ?"""
+        """L'adversaire (là où il est, ou là où il sera dans 0,5 s) touche-t-il ce bout de chemin ?
+        S'il est déjà plus près que la marge (immobile, venu se coller au robot), seul un mouvement
+        qui en rapproche est barré : s'en éloigner, ou longer son côté à 1 cm au moins, libère le
+        robot. La garde suit la même règle. Sans cela le robot attendait qu'il parte : jusqu'à 40 s
+        perdues dans un match du banc."""
         mg = m.marges["arret_adversaire"] + 3.0
-        advs = [r.gonfle(mg) for r in (m.adversaire, m.adversaire_prevu) if r is not None]
+        bruts = [r for r in (m.adversaire, m.adversaire_prevu) if r is not None]
+        advs = [r.gonfle(mg) for r in bruts]
         parts = m.empreinte_robot()
-        for p, q in zip(l, l[1:]):
+
+        def ecart(x):
+            return min(distance_rects(r.place(x), a) for a in bruts for r in parts)
+
+        d0 = ecart(l[0]) if bruts else INF
+        colle = d0 < mg and m.adversaire_prevu is None
+        for i, (p, q) in enumerate(zip(l, l[1:])):
             L = math.hypot(q[0] - p[0], q[1] - p[1])
             n = max(1, math.ceil(L / 25.0), math.ceil(abs(ecart_cap(q[2], p[2])) / 3.0))
             for k in range(n + 1):
                 x = interpoler(p, q, k / n)
-                if any(chevauchent(r.place(x), z) for z in advs for r in parts):
+                if not any(chevauchent(r.place(x), z) for z in advs for r in parts):
+                    continue
+                if not colle:
+                    return True
+                if i + k > 0 and ecart(x) < (d0 - 0.5 if d0 >= 10.0 else d0 + 0.5):
                     return True
         return False
 
@@ -1073,7 +1184,7 @@ class Partie:
             m2 = m.copie()
             ids = m2.poser(a.emplacement, poses[0]["P"], poses[0]["ids"])
             m2.poses_portees(pose)
-            out.append({"a": a, "gain": points, "perte": 0, "taux": 0.0})      # perte et taux : calculés plus bas
+            out.append({"a": a, "gain": points, "perte": 0, "taux": 0.0, "T": duree})   # perte et taux : calculés plus bas
             candidats.append((out[-1], m2, duree, set(ids)))
 
         for e in ("avant",) + COTES:
@@ -1108,14 +1219,14 @@ class Partie:
                 out.append({"a": a, "gain": 6, "perte": 0, "taux": 6 / (duree + T_GESTE)})
         zones_mur, zones_tour = T.murs(m.couleur), T.tours(m.couleur)
 
-        def prendre(e, gain, t_apres, lieux):
+        def prendre(e, gain, t_apres, lieux, t_autres=None):
             for c, (x, y, _) in T.CARRIERES.items():
                 a = Action("prendre", e, c, titre=f"Prendre {c.replace('_', ' ')} ({NOM_EMPLACEMENT[e]})")
                 poses = self._poses(m, a)
                 if not poses:
                     continue
                 duree = trajet(poses) + T_GESTE + min(math.hypot(lx - x, ly - y) for lx, ly in lieux) / v + t_apres
-                if duree + t_poses < reste:
+                if duree + (t_poses if t_autres is None else t_autres) < reste:
                     out.append({"a": a, "gain": gain, "perte": 0, "taux": gain / duree})
 
         murs_sans_porte = [z for z in murs_l if z != "P"]
@@ -1138,8 +1249,22 @@ class Partie:
             sauf(lambda: prendre("avant", 6 * n + p_porte, 1 + (n + (2 if p_porte else 0)) * T_POSE,
                                  [zones_tour[z] for z in tours_l] + [centre_porte]))
         # Face linteau vide : la pierre du haut d'une carrière, si la porte reste à faire.
+        # Temps compté : aller la prendre, revenir à la porte, piliers puis linteau (T_PORTE), rentrer (D_RETOUR) ;
+        # avant les piliers, les piles de côté doivent être parties (une pose chacune ; la pierre du milieu de la
+        # came peut rester à bord) ; came vide, il faut encore la charger. Si la came n'a plus ses 2 pierres des
+        # bouts, la porte demandera un autre chargement : ancien compte, large.
+        linteau_possible = False
         if not linteau_a_bord and porte:
-            sauf(lambda: prendre("arriere", 10, 2 * T_POSE, [centre_porte]))
+            bouts = not came or (len(came) == 3 if couchee else (
+                pierre_came(came, "gauche") is not None and pierre_came(came, "droite") is not None))
+            t_av = T_POSE * piles + (1 if couchee else 0) + (0 if came else T_GESTE + 2) + D_RETOUR
+            n0 = len(out)
+            if bouts:
+                prendre("arriere", 10, T_PORTE_LOIN, [centre_porte], t_av)
+            else:
+                prendre("arriere", 10, 2 * T_POSE, [centre_porte])
+            linteau_possible = len(out) > n0
+            out[n0:] = [x for x in out[n0:] if x["a"].cible not in reservees]
         # Ce que chaque pose ferait perdre. Après cette pose : si plus rien de ce qui reste à bord ne peut être
         # posé, c'est une impasse.
         table = _ApresPose(self, m, [(m2, x["a"].emplacement, ids) for x, m2, _, ids in candidats]) if candidats else None
@@ -1147,6 +1272,14 @@ class Partie:
             apres = 0 if self._impasse(m2) else self._potentiel(m2, table, k)
             x["perte"] = max(0, min(avant, plafond(reste)) - x["gain"] - min(apres, plafond(reste - duree)))
             x["taux"] = (x["gain"] - x["perte"]) / duree
+        # Les piliers sans la pierre du linteau ferment le château pour 2 points : tant qu'il reste le temps
+        # d'aller la chercher (dans n'importe quelle carrière, celle du plan comprise), ils coûtent les 21 points
+        # du linteau.
+        if linteau_possible:
+            for x in out:
+                if x["a"].pierre == "piliers" and x["perte"] < 21:
+                    x["taux"] -= (21 - x["perte"]) / x["T"]
+                    x["perte"] = 21
         return sorted(out, key=lambda x: -x["taux"])
 
     def _empeche(self, m, parts, o):
@@ -1461,9 +1594,13 @@ class Partie:
         # La zone de la porte ferme le château : on n'y pose que de l'intérieur, pour pouvoir rentrer,
         # et seulement en dernier : une fois la porte fermée, le robot ne sort plus avec une pile.
         # (La pierre du linteau, à l'arrière, peut rester à bord pendant qu'on pose les piliers.)
+        # Pour les piliers et le linteau, la pierre du milieu de la came peut rester à bord aussi : quand le
+        # temps manque, la porte (23 points) passe avant la tour (6), et cette pierre ira sur sa tour ensuite
+        # s'il en reste.
         if a.type == "poser" and a.cible == "P" and (
                 (P[0] if m.couleur == "jaune" else T.TABLE_X - P[0]) > 850.0
-                or sum(1 for p in m.portees() if p.emplacement != "arriere" or a.emplacement == "arriere") > len(ids)):
+                or any(p.id not in ids and not (p.emplacement == "arriere" and a.emplacement != "arriere")
+                       and not (a.pierre and p.emplacement == "avant" and p.debout) for p in m.portees())):
             return None
         self._lire(m)
         if not self.planif.pose_libre(P, 0.0, ex):
@@ -1574,7 +1711,8 @@ class Partie:
         m2 = m.copie()
         m2.basculer("avant")
         # L'action suivante du plan, une fois la came tournée : une pierre de la came à poser.
-        suivante = next((b for b in self.nominal[ia + 1:] if self._faisable(m2, b)), None)
+        suivante = self._porte_dabord(t, dep["pose"], m2) or next(
+            (b for b in self.nominal[ia + 1:] if self._faisable(m2, b)), None)
         if suivante is None or suivante.type != "poser" or suivante.emplacement != "avant":
             return False
 
@@ -1755,6 +1893,11 @@ class Partie:
             if pierre_came(came, c) is not None:
                 for z in tours_l:
                     ajouter(Action("poser", "avant", z, pierre=c))
+        # La porte aussi : les 2 pierres des bouts de la came en font les piliers (avant, seules les tours
+        # comptaient, et la pierre du linteau n'était jamais prise une fois la dernière tour posée).
+        if (porte_a_faire(m2, "P") == "piliers" and pierre_came(came, "gauche") is not None
+                and pierre_came(came, "droite") is not None):
+            ajouter(Action("poser", "avant", "P", pierre="piliers"))
         for _ in range(4):
             if not buts:
                 break
