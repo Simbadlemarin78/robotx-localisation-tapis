@@ -209,7 +209,7 @@ const longueur = c => { let l = 0; for (let i = 1; i < c.length; i++) l += hyp(c
 
 const MARGE_ROTATION = 15;                            // mm : écart aux pierres pour tourner sur place au départ d'un chemin
 class Planificateur {
-  constructor() { this.cache = new Map(); this.zonesDe = null; this.info = {}; }
+  constructor() { this.cache = new Map(); this.chemins = new Map(); this.zonesDe = null; this.info = {}; }
   lire(monde) { this.monde = monde; this.vus = new Map(); this.parts = monde.empreinteRobot(); }
   /* L'adversaire : là où il est et, s'il roule, là où il sera dans 0,5 s. */
   advs() { const m = this.monde; return !m.adversaire ? [] : m.advPrevu ? [m.adversaire, m.advPrevu] : [m.adversaire]; }
@@ -366,11 +366,30 @@ class Planificateur {
     }
     return d;
   }
+  /* La même recherche n'est faite qu'une fois : la réponse est gardée (chemins), et rendue telle quelle
+     quand tout ce dont elle dépend est revenu au chiffre près (pierres au sol, robot et ce qu'il porte,
+     adversaire s'il compte, départ, buts, marges). Le robot qui attend devant un adversaire garé repose
+     les mêmes questions à chaque décision (« si je pose là, pourrai-je ressortir ? ») : 3 recherches sur 4
+     étaient des répétitions (03/12/2026). */
   planifier(monde, dep, buts, { marge = null, exclure = [], margeAdv = null, maxNoeuds = 150000, fluide = false } = {}) {
     this.lire(monde);
-    const m = monde.marges, info = this.info = { noeuds: 0, methode: null };
-    if (marge === null) marge = m.planification;
+    if (marge === null) marge = monde.marges.planification;
     dep = [dep[0], dep[1], mod(dep[2], 360)]; buts = buts.map(b => [b[0], b[1], mod(b[2], 360)]);
+    const exact = r => r.cx + ',' + r.cy + ',' + r.long + ',' + r.larg + ',' + r.cap;
+    const k = [this.parts.map(exact).join(';'), monde.obstacles(exclure).map(o => exact(o.r)).join(';'),
+      margeAdv === null ? '' : this.advs().map(exact).join(';') + '/' + monde.marges.arret_adversaire,
+      dep.join(), buts.map(b => b.join()).join(';'), marge, margeAdv, maxNoeuds, fluide].join('|');
+    const copie = r => r && { chemin: r.chemin.map(p => p.slice()), indice: r.indice };
+    const vu = this.chemins.get(k);
+    if (vu) { this.info = { ...vu.info }; return copie(vu.r); }
+    const r = this.chercher(monde, dep, buts, marge, exclure, margeAdv, maxNoeuds, fluide);
+    if (this.chemins.size >= 4000) this.chemins.clear();
+    this.chemins.set(k, { r: copie(r), info: { ...this.info } });
+    return r;
+  }
+  /* La recherche elle-même (voir planifier). dep et buts : caps entre 0 et 360. */
+  chercher(monde, dep, buts, marge, exclure, margeAdv, maxNoeuds, fluide) {
+    const m = monde.marges, info = this.info = { noeuds: 0, methode: null };
     // Au départ, le robot peut être plus près des pierres que la marge (il vient d'en poser une, ou sa
     // position a sauté). Sur les 60 premiers mm, il garde l'écart qu'il a déjà (20, 10, 5 ou 0 mm) :
     // il peut longer une pierre, pas s'en approcher davantage.
