@@ -476,8 +476,9 @@ puis étape 14 :
 Une mesure par case : un écart de moins de 10 % ne veut rien dire. Les pics
 venaient des questions répétées, ils ont disparu. Ce qui reste, autour d'une
 seconde en Python, ce sont des questions nouvelles : choisir où se placer
-parmi plusieurs centaines de positions, chercher quoi poser par terre. Pas
-encore mesuré sur le Pi.
+parmi plusieurs centaines de positions, chercher quoi poser par terre. Le
+Pi 5 calcule à peu près aussi vite que ce PC (mesure du 03/12 à l'étape 13 :
+3,9 s contre 3,8 s) ; l'étape 14 n'y est pas encore mesurée.
 
 Ces durées dépendent de l'état du PC : sur batterie presque vide, le même
 calcul est 3 fois plus lent. Pour comparer deux versions, les mesurer l'une

@@ -307,9 +307,14 @@ calcul est 3 fois plus lent : les 9,8 s notés à l'étape 13 venaient de là
 (PC branché, la même décision prenait 3,4 s). Pour comparer deux versions,
 les mesurer l'une après l'autre, PC branché, sans rien d'autre qui tourne.
 
-**Pas encore mesuré sur le Pi**, qui serait 2 à 3 fois plus lent que ce PC.
-La commande ci-dessous ne fait pas bouger le robot (simulation pure, pas de
-port série) ; la ligne « Durée simulée » donne la décision la plus longue :
+**Sur le Pi 5** (mesure du 03/12, version de l'étape 13, commande
+ci-dessous) : 3,9 s pour la décision la plus longue, et 0,18 s sans
+adversaire. Ce PC affiche 3,8 s et 0,18 s : le Pi 5 calcule donc à peu près
+aussi vite que ce PC, et les durées du tableau devraient valoir pour lui.
+L'étape 14 n'y est pas encore mesurée. Pas mesuré non plus pendant un vrai
+match, où les caméras et la localisation tournent en même temps. La commande
+ne fait pas bouger le robot (simulation pure, pas de port série) ; la ligne
+« Durée simulée » donne la décision la plus longue :
 
 ```
 [Pi] python3 -m scripts.simuler_partie --adversaire 1500 700 0
@@ -405,11 +410,12 @@ Comment savoir que rien n'a changé dans le jeu :
 - **Pierres frôlées** : 4 dans les 102 matchs (2 en prenant une pile, 2 en
   posant). À chaque fois, la position mesurée était fausse de 13 à 22 mm à cet
   instant, plus que les 5 à 10 mm attendus.
-- **Temps de calcul : pas encore mesuré sur le Pi.** Sur le PC, après
-  l'étape 14, une décision prend moins de 0,1 s quand le robot suit son plan.
-  Quand l'adversaire le bloque, la plus longue du match prend 0,5 à 1,3 s
-  (1 à 3,8 s à l'étape 13). Le Pi serait 2 à 3 fois plus lent : à mesurer
-  avant de faire rouler le robot avec ce code. Ce qui reste long et la
+- **Temps de calcul : encore environ 1 s quand l'adversaire bloque.** Sur
+  le PC, après l'étape 14, une décision prend moins de 0,1 s quand le robot
+  suit son plan. Quand l'adversaire le bloque, la plus longue du match prend
+  0,5 à 1,3 s (1 à 3,8 s à l'étape 13). Le Pi 5 calcule à peu près aussi vite
+  que ce PC (3,9 s contre 3,8 s à l'étape 13) ; l'étape 14 n'y est pas encore
+  mesurée, ni aucune version pendant un vrai match. Ce qui reste long et la
   commande de mesure sont dans « Temps de calcul » plus haut.
 - **Hypothèses à confirmer sur le vrai mécanisme** : 0,6 s pour prendre ou
   poser, 1 s pour le quart de tour de la came, une glissière de linteau qui
