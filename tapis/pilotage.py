@@ -460,13 +460,17 @@ class SuiviChemin:
                     self.i += 1
                     continue
                 break
-            # Avant une rotation sur place : arrivé à 15 mm. Sinon : assez tôt pour arrondir le virage.
+            r = s["L"] - ((p[0] - s["p"][0]) * s["ux"] + (p[1] - s["p"][1]) * s["uy"])
+            # Avant une rotation sur place : arrivé à 15 mm, ou bout de la ligne dépassé (la rotation ramène
+            # le robot sur son point en tournant). Sans le second cas, un robot passé à plus de 15 mm à côté
+            # du bout restait arrêté pour toujours : au-delà du bout la vitesse le long de la ligne est nulle,
+            # et pendant un recul rien ne corrige l'écart en travers (vrai robot, 03/12 : recul en crabe de
+            # 10 cm après le mur D2, 25 à 38 mm de dérive, robot immobile jusqu'à la fin du match).
             if suiv["rot"]:
-                if math.hypot(s["q"][0] - p[0], s["q"][1] - p[1]) < 15:
+                if math.hypot(s["q"][0] - p[0], s["q"][1] - p[1]) < 15 or r < 2.0:
                     self.i += 1
                     continue
                 break
-            r = s["L"] - ((p[0] - s["p"][0]) * s["ux"] + (p[1] - s["p"][1]) * s["uy"])
             vc = min(va, self.v_sommet[self.i + 1])
             if r > max(2.0, vc * vc * s["sh"] / self.a_max):
                 break

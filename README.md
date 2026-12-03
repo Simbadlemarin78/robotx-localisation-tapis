@@ -235,6 +235,18 @@ couleur, case « Robot adverse sur la table ». Hors match, un clic
 sur la carte envoie le robot en contournant les pierres. À la fin,
 `donnees/pilotage/partie.json` contient les événements et le score.
 
+**Robot immobile en plein match (essais réels du 03/12, corrigé).** À 600 mm/s,
+deux matchs sur trois se sont figés au même endroit : après le mur D2, le robot
+recule de 10 cm en crabe, puis doit tourner sur place vers la carrière du centre.
+En vrai, il avançait aussi un peu en reculant (25 à 38 mm de dérive). Le suivi de
+chemin n'enchaînait sur la rotation qu'à moins de 15 mm du bout du recul ; or
+au-delà du bout la vitesse le long de la ligne est nulle, et pendant un recul
+rien ne corrige l'écart en travers : consigne nulle, chemin « en route », robot
+arrêté jusqu'à la fin. Désormais, le bout du recul dépassé suffit : la rotation
+ramène le robot sur son point (`SuiviChemin.consigne`, et le même changement dans
+`simulateur/moteur.js`). `tests/test_suivi_chemin.py` rejoue ce recul avec la
+même dérive.
+
 | Fichier | Rôle |
 |---|---|
 | `jeu/geometrie.py` | rectangles orientés, chevauchement (axes séparateurs) |

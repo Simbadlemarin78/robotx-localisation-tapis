@@ -79,3 +79,29 @@ def test_nouveau_chemin_en_route():
     assert cond.conduite.etat(numero) == "arrive"
     d, a = ecart(cond.pose_vraie(), but)
     assert d <= 8.0 and a <= 2.0
+
+
+def test_recul_qui_derive_de_cote():
+    """Vrai robot, 03/12/2026 : après le mur D2, recul de 10 cm en crabe, puis rotation sur place vers la
+    carrière du centre. Le robot avançait aussi un peu en reculant (25 à 38 mm de dérive) : il dépassait le
+    bout du recul à plus de 15 mm à côté, et restait arrêté jusqu'à la fin du match (consigne nulle, chemin
+    « en route »). Ici, le même chemin, avec la même dérive : il doit aller au bout."""
+    from tapis.pilotage import ConduiteChemin
+    chemin = [(958.0, 1472.8, -45.0), (1028.5, 1543.3, -45.0), (1028.5, 1543.3, 0.0),
+              (1215.0, 1500.0, 0.0), (1315.0, 1500.0, 0.0)]
+    c = ConduiteChemin(v_max=600.0)
+    numero = c.suivre(chemin, (5.0, 2.0), 0.0, None, 1)            # 1 : le premier tronçon est un recul
+    x, y, cap = chemin[0]
+    t = 0.0
+    while c.etat(numero) == "en_route" and t < 15.0:
+        (vx, vy, w), _ = c.consigne((x, y, cap), DT, t)
+        if c.segment() == 0:
+            vx += 0.35 * abs(vy)                                   # en crabe, le vrai robot avançait aussi
+        a = math.radians(cap)
+        x += (vx * math.cos(a) - vy * math.sin(a)) * DT
+        y += (vx * math.sin(a) + vy * math.cos(a)) * DT
+        cap += math.degrees(w) * DT
+        t += DT
+    assert c.etat(numero) == "arrive", f"robot arrêté en ({x:.0f}, {y:.0f}, {cap:.1f}°) au bout de {t:.1f} s"
+    d, e = ecart((x, y, cap), chemin[-1])
+    assert d < 5.0 and e < 2.0

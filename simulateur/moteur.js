@@ -1967,9 +1967,10 @@ class Suiveur {
     for (; this.i < n - 1;) {                        // passer au tronçon suivant ?
       const s = S[this.i], suiv = S[this.i + 1];
       if (s.rot) { if (Math.abs(ecartCap(s.q[2], p[2])) < 3) { this.i++; continue; } break; }
-      // Avant une rotation sur place : arrivé à 15 mm. Sinon : assez tôt pour arrondir le virage.
-      if (suiv.rot) { if (hyp(s.q[0] - p[0], s.q[1] - p[1]) < 15) { this.i++; continue; } break; }
       const r = s.L - ((p[0] - s.p[0]) * s.ux + (p[1] - s.p[1]) * s.uy), vc = Math.min(va, this.vv[this.i + 1]);
+      // Avant une rotation sur place : arrivé à 15 mm, ou bout de la ligne dépassé (la rotation ramène le robot
+      // sur son point). Sans le second cas, un robot passé à plus de 15 mm à côté du bout restait arrêté (03/12).
+      if (suiv.rot) { if (hyp(s.q[0] - p[0], s.q[1] - p[1]) < 15 || r < 2) { this.i++; continue; } break; }
       if (r > Math.max(2, vc * vc * s.sh / DYN.a)) break;
       // Virage : la consigne garde sa vitesse et prend la nouvelle direction ; la rampe (a) fait l'arrondi.
       const T = 2 * vc * s.sh / DYN.a;
