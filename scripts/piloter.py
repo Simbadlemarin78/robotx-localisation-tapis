@@ -203,7 +203,8 @@ class Pilote:
         if args.simulation:
             from tapis.simulation import SimulateurVue
             pose0 = self.depart or (300.0, 1000.0, 0.0)
-            self.robot = RobotSimule(pose0)
+            glisse = getattr(args, "sim_glissement", None)
+            self.robot = RobotSimule(pose0, **({"glissement": tuple(glisse)} if glisse else {}))
             gris = charger_gris(os.path.join(DONNEES, "carte_0.5mm.png"))
             # Caméras simulées : montées comme le dit --cameras, ou autrement
             # (--cameras-vraies) pour voir l'effet d'un montage mal mesuré.
@@ -224,10 +225,12 @@ class Pilote:
                 v.flux.start()
         self.simulation = args.simulation
         # Corrections des roues mesurées par scripts/calibrer_robot.py (tapis/roues.py).
-        fd, fr, message = charger_roues(None if args.roues == "aucun" else args.roues)
+        fd, fr, fc, message = charger_roues(None if args.roues == "aucun" else args.roues)
         print(message if args.roues != "aucun" else "Roues : aucune correction (--roues aucun).", flush=True)
-        if (fd, fr) != (1.0, 1.0):
-            self.robot = RouesCorrigees(self.robot, fd, fr)
+        if (fd, fr) != (1.0, 1.0) or fc is not None:
+            self.robot = RouesCorrigees(self.robot, fd, fr, fc)
+        # Gardé dans resume.json : pour relire un journal, il faut savoir quelles corrections roulaient.
+        self.corrections_roues = {"facteur_distance": fd, "facteur_rotation": fr, "facteur_crabe": fc}
 
         # Carte affichée : PDF si donné, sinon la carte en couleur fournie dans donnees/, sinon la carte grise.
         chemin_couleur = os.path.join(DONNEES, "carte_couleur_1500.png")
@@ -675,6 +678,7 @@ def resumer(pilote):
         r["part_toutes_cameras"] = round(float((ok.sum(1) == n).mean()), 3)
         if ecarts:
             r["ecart_cameras_mm_median"] = round(float(np.median(ecarts)), 1)
+    r["corrections_roues"] = getattr(pilote, "corrections_roues", None)
     return r
 
 
@@ -811,6 +815,9 @@ def main():
                     help="simulation : caméras aveugles entre ces deux instants (s depuis le lancement)")
     ap.add_argument("--sim-bruit-arret", type=float, default=0.5,
                     help="simulation : tremblement des poses caméra à l'arrêt (mm)")
+    ap.add_argument("--sim-glissement", type=float, nargs=3, metavar=("AVANT", "CRABE", "ROTATION"),
+                    help="simulation : part du déplacement perdue par les roues (défaut 0.04 0.10 0.06 ; "
+                         "le vrai robot du 03/12/2026 : 0 0.21 0)")
     ap.add_argument("--jeu", choices=("jaune", "bleu"),
                     help="partie simulée : pierres et robot adverse virtuels (dossier jeu/), notre couleur")
     ap.add_argument("--duree-match", type=float, default=100.0,

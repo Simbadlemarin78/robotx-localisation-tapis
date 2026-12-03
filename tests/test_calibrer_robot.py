@@ -8,8 +8,8 @@ import os
 
 import pytest
 
-from scripts.calibrer_en_roulant import PHASES
-from scripts.calibrer_robot import Journal, controler, installer, ranger_roulages, restaurer
+from scripts.calibrer_en_roulant import PHASES, PHASES_CRABE
+from scripts.calibrer_robot import Journal, controler, crabe_a_installer, installer, ranger_roulages, restaurer
 from tapis.camera import Montage
 from tapis.config_cameras import CameraRobot, charger_cameras, sauver_cameras
 
@@ -53,6 +53,17 @@ def echecs(c):
     return [k["titre"] for k in controler(c) if not k["ok"]]
 
 
+def avec_crabe(c, mesures=(0.79, 0.80, 0.78, 0.79)):
+    """La même calibration, enregistrée avec l'aller-retour en crabe."""
+    c["meta"]["phases_prevues"] = list(PHASES + PHASES_CRABE)
+    c["meta"]["phases"] = [{"nom": p, "debut": 0.0, "fin": 1.0} for p in PHASES + PHASES_CRABE]
+    c["roues"].update(crabe_prevu=True, mesures_crabe=list(mesures),
+                      facteur_crabe=sum(mesures) / len(mesures) if mesures else None,
+                      crabe_gauche_arduino_mm=400.0, crabe_droite_arduino_mm=400.0,
+                      derive_avant_crabe=0.07, rotation_crabe_deg=0.8)
+    return c
+
+
 def test_tout_va_bien(calibration):
     assert echecs(calibration) == []
 
@@ -60,6 +71,46 @@ def test_tout_va_bien(calibration):
 def test_sequence_interrompue(calibration):
     calibration["meta"]["phases"] = calibration["meta"]["phases"][:4]
     assert "séquence complète" in echecs(calibration)
+
+
+def test_sequence_interrompue_pendant_le_crabe(calibration):
+    """Ctrl+C pendant l'aller-retour en crabe : la séquence n'est pas complète,
+    rien ne s'installe (comme pour toute séquence interrompue)."""
+    avec_crabe(calibration)
+    calibration["meta"]["phases"] = calibration["meta"]["phases"][:8]
+    k = [k for k in controler(calibration) if k["titre"] == "séquence complète"][0]
+    assert not k["ok"] and k["bloquant"] and "arret4" in k["detail"]
+
+
+def test_crabe_mesure(calibration):
+    avec_crabe(calibration)
+    assert echecs(calibration) == []
+    k = [k for k in controler(calibration) if k["titre"] == "crabe mesuré"][0]
+    assert "0.7900" in k["detail"]
+    assert "11 phases" in controler(calibration)[0]["detail"]
+
+
+def test_ancien_essai_sans_crabe(calibration):
+    """Essai d'avant l'aller-retour en crabe : rien à reprocher, pas de facteur."""
+    k = [k for k in controler(calibration) if k["titre"] == "crabe mesuré"][0]
+    assert k["ok"] and "ancienne séquence" in k["detail"]
+    assert "7 phases" in controler(calibration)[0]["detail"]
+
+
+@pytest.mark.parametrize("mesures, mot", [
+    ((), "pas vu le robot"),
+    ((0.79, 0.45, 0.78, 0.46), "pas cohérentes"),
+    ((0.40, 0.41), "hors de ce qu'on attend"),
+    ((0.05, 0.04), "presque pas bougé"),
+    ((-0.79, -0.80), "DROITE"),
+])
+def test_crabe_pas_sur_ne_bloque_pas(calibration, mesures, mot):
+    """Une mesure de crabe douteuse est signalée, mais n'empêche pas d'installer
+    les caméras et la ligne droite ; elle n'est pas installée."""
+    avec_crabe(calibration, mesures)
+    k = [k for k in controler(calibration) if not k["ok"]]
+    assert [x["titre"] for x in k] == ["crabe mesuré"] and not k[0]["bloquant"] and mot in k[0]["conseil"]
+    assert crabe_a_installer(calibration["roues"], "pas_de_fichier.json")[0] is None
 
 
 def test_camera_sans_images(calibration):
@@ -139,7 +190,8 @@ def test_installer_puis_restaurer(calibration, tmp_path):
     nouvelles = charger_cameras(str(base / "config" / "cameras.json"))
     assert [c.index for c in nouvelles] == [1, 0]
     assert nouvelles[0].modele.endswith("config/camera_avant_calibree.json")
-    assert json.load(open(base / "config" / "roues.json", encoding="utf-8"))["facteur_distance"] == 0.957
+    roues = json.load(open(base / "config" / "roues.json", encoding="utf-8"))
+    assert roues["facteur_distance"] == 0.957 and roues["facteur_crabe"] is None       # essai sans crabe
     assert (base / "donnees" / "localisabilite" / "localisabilite.csv").read_text(encoding="utf-8") == "nouvelle"
     assert json.load(open(base / "donnees" / "localisabilite" / "cameras.json", encoding="utf-8"))["taille"] == "640x360"
     # L'ancienne configuration est gardée telle quelle.
@@ -153,3 +205,41 @@ def test_installer_puis_restaurer(calibration, tmp_path):
     assert not (base / "config" / "roues.json").exists()           # pas de correction des roues avant
     assert (base / "donnees" / "localisabilite" / "localisabilite.csv").read_text(encoding="utf-8") == "ancienne"
     assert len(os.listdir(base / "config" / "historique")) == 2     # la restauration est elle-même annulable
+
+
+def installer_dans(tmp_path, c, nom="essai"):
+    """Installe la calibration c dans tmp_path/robot ; renvoie (roues.json lu, journal)."""
+    base, essai = tmp_path / "robot", tmp_path / nom
+    (base / "config").mkdir(parents=True, exist_ok=True)
+    (essai / "proposition").mkdir(parents=True)
+    journal = Journal()
+    installer(copy.deepcopy(c), str(essai / "proposition"), str(base), str(essai), journal)
+    return json.load(open(base / "config" / "roues.json", encoding="utf-8")), journal
+
+
+def test_installer_le_crabe_puis_le_garder(calibration, tmp_path):
+    """Le facteur de crabe mesuré est installé. Une calibration suivante qui ne
+    le mesure pas (ancien essai, ou mesure douteuse) garde celui en place
+    plutôt que de revenir à un crabe non corrigé."""
+    sans_crabe = copy.deepcopy(calibration)
+    roues, journal = installer_dans(tmp_path, avec_crabe(calibration), "essai1")
+    assert roues["facteur_crabe"] == pytest.approx(0.79) and roues["origine_crabe"] == "mesuré par cet essai"
+    assert any("facteur mesuré, 0.7900" in l for l in journal.lignes)
+
+    roues, journal = installer_dans(tmp_path, sans_crabe, "essai2")                 # ancien essai rejoué
+    assert roues["facteur_crabe"] == pytest.approx(0.79) and roues["origine_crabe"].startswith("gardé de l'essai")
+    assert "essai1" in roues["origine_crabe"] and roues["essai"].endswith("essai2")
+    assert any("déjà en place est gardé" in l for l in journal.lignes)
+
+    douteux = avec_crabe(copy.deepcopy(sans_crabe), (0.79, 0.45))                   # robot gêné au retour
+    roues, _ = installer_dans(tmp_path, douteux, "essai3")
+    assert roues["facteur_crabe"] == pytest.approx(0.79) and "essai1" in roues["origine_crabe"]
+
+    roues, _ = installer_dans(tmp_path, avec_crabe(copy.deepcopy(sans_crabe), (0.81, 0.82)), "essai4")
+    assert roues["facteur_crabe"] == pytest.approx(0.815) and roues["origine_crabe"] == "mesuré par cet essai"
+
+
+def test_installer_sans_crabe_ni_avant_ni_maintenant(calibration, tmp_path):
+    roues, journal = installer_dans(tmp_path, avec_crabe(calibration, (0.79, 0.45)))
+    assert roues["facteur_crabe"] is None and roues["origine_crabe"] is None
+    assert any("PAS corrigé" in l for l in journal.lignes)

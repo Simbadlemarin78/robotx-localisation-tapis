@@ -2,12 +2,16 @@
 Calibrer un robot sur le tapis en UNE commande : caméras et roues, rien à
 mesurer à la main, rien à recopier.
 
-  1. le robot roule seul ~35 s en filmant (scripts/enregistrer_calibration.py) ;
+  1. le robot roule seul ~40 s en filmant (scripts/enregistrer_calibration.py) :
+     en avant, un tour sur place, en arrière, puis 40 cm en crabe vers sa
+     gauche et retour ;
   2. calcul du montage de chaque caméra, amorcé par les tags ArUco du tapis,
-     et des corrections des roues (scripts/calibrer_en_roulant.py) ;
+     et des corrections des roues, crabe compris (scripts/calibrer_en_roulant.py) ;
   3. contrôles automatiques : séquence complète, assez d'images reconnues,
      mesures stables, montage plausible, les caméras d'accord sur la position
-     du robot, roues plausibles ;
+     du robot, roues plausibles. Le contrôle du crabe ne bloque rien : si sa
+     mesure n'est pas sûre, le reste est installé quand même et le facteur de
+     crabe d'avant est gardé (voir crabe_a_installer) ;
   4. si tout est bon : carte de localisabilité recalculée pour ce montage, puis
      installation : config/cameras.json, config/camera_<nom>_calibree.json,
      config/roues.json (corrections des roues appliquées par le Pi, sans
@@ -16,7 +20,8 @@ mesurer à la main, rien à recopier.
      sinon : rien n'est remplacé, et le rapport dit quoi faire.
 
 [Pi] Robot posé au centre de la table (1500, 1000), avant vers le côté bleu,
-à 10 cm et 10° près, 60 cm libres devant ; main sur l'interrupteur des moteurs :
+à 10 cm et 10° près, 60 cm libres devant et 50 cm libres sur sa gauche ; main
+sur l'interrupteur des moteurs :
   python3 -m scripts.calibrer_robot --port /dev/ttyACM0
 Refaire le calcul d'un essai déjà enregistré (le robot ne bouge pas) :
   python3 -m scripts.calibrer_robot --essai donnees/calibration/2026-12-01_14h05
@@ -45,11 +50,12 @@ import cv2
 import numpy as np
 
 from scripts.calibrer_en_roulant import (CONVERGENCE, PASSES_MAX, calibrer, lignes_cameras, lignes_roues,
-                                         phases_manquantes)
+                                         phases_manquantes, phases_prevues)
 from tapis.calibration import moyenne_angles_deg
 from tapis.config_cameras import charger_cameras, sauver_cameras
 from tapis.reperes import ecart_angle_deg
-from tapis.roues import PLAGE_DISTANCE, PLAGE_ROTATION, equivalent_arduino, constantes_arduino, sauver_roues
+from tapis.roues import (CHEMIN_INO, PLAGE_CRABE, PLAGE_DISTANCE, PLAGE_ROTATION, charger_roues,
+                         constantes_arduino, equivalent_arduino, sauver_roues)
 
 RACINE = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 CONFIG_CAMERAS = os.path.join(RACINE, "config", "cameras.json")
@@ -67,6 +73,9 @@ ECART_CENTRES_MAX_MM = 10.0
 ECART_ARRET_MAX_MM = 15.0
 ECART_ARRET_MAX_DEG = 1.5
 DISPERSION_ROUES_MAX = 0.05
+# Crabe : mesures par caméra et par sens. Sur les matchs du 03/12/2026 le
+# robot glisse autant vers la gauche que vers la droite (0,78 et 0,78).
+DISPERSION_CRABE_MAX = 0.10
 LOCALISABILITE_MIN = 0.5           # en dessous : avertissement (pas un échec)
 ROULAGES_GARDES = 3                # roulages gardés dans donnees/calibration/ (les plus vieux sont effacés)
 
@@ -111,7 +120,9 @@ def pose_robot(p, montage):
 
 
 def poses_aux_arrets(poses, montage):
-    """{phase d'arrêt: (x, y, cap) médians du robot} vus par une caméra."""
+    """{phase d'arrêt: (x, y, cap) médians du robot} vus par une caméra.
+    Sans les arrêts de l'aller-retour en crabe (arret4, arret5) : ce contrôle
+    bloque l'installation, et le crabe ne doit rien bloquer."""
     sortie = {}
     for phase in ("arret0", "arret1", "arret2", "arret3"):
         r = [pose_robot(p, montage) for _, ph, p in poses if ph == phase]
@@ -121,8 +132,61 @@ def poses_aux_arrets(poses, montage):
     return sortie
 
 
-def controle(titre, ok, detail, conseil=""):
-    return {"titre": titre, "ok": bool(ok), "detail": detail, "conseil": "" if ok else conseil}
+def controle(titre, ok, detail, conseil="", bloquant=True):
+    """bloquant False : un échec est signalé mais n'empêche pas l'installation."""
+    return {"titre": titre, "ok": bool(ok), "detail": detail, "conseil": "" if ok else conseil,
+            "bloquant": bool(bloquant)}
+
+
+def crabe_mesure(r):
+    """Le facteur de crabe d'une calibration est-il assez sûr pour être
+    installé ? (facteur ou None, détail, conseil). Conseil vide : rien à
+    reprocher (facteur sûr, ou essai enregistré sans aller-retour en crabe)."""
+    if not r or not r.get("crabe_prevu"):
+        return None, "pas mesuré : essai enregistré avec l'ancienne séquence, sans aller-retour en crabe", ""
+    kc, mesures = r.get("facteur_crabe"), r.get("mesures_crabe") or []
+    if kc is None:
+        return None, "pas de mesure du crabe", ("Les caméras n'ont pas vu le robot aux arrêts de l'aller-retour en "
+                                                "crabe (robot sorti du tapis, caméra masquée ?).")
+    detail = f"crabe × {kc:.4f} (mesures {', '.join(f'{v:.3f}' for v in mesures)})"
+    if min(mesures) < 0:
+        return None, detail, ("Le robot est parti vers la DROITE quand l'Arduino lui demandait d'aller vers la gauche : "
+                              "vérifie le sens des roues avec scripts.tester_base (roues en l'air).")
+    if kc < 0.3:
+        return None, detail, ("Le robot n'a presque pas bougé sur le côté alors que l'Arduino croyait rouler : robot "
+                              "gêné par un obstacle, rouleaux bloqués ou roues qui patinent sur place.")
+    if not PLAGE_CRABE[0] <= kc <= PLAGE_CRABE[1]:
+        return None, detail, (f"Le robot fait {kc:.2f} fois le crabe demandé : c'est hors de ce qu'on attend d'un robot "
+                              f"mecanum ({PLAGE_CRABE[0]} à {PLAGE_CRABE[1]}). Robot gêné, ou rouleaux en mauvais état.")
+    if len(mesures) > 1 and np.ptp(mesures) > DISPERSION_CRABE_MAX:
+        return None, detail, ("Les mesures du crabe ne sont pas cohérentes entre l'aller et le retour, ou entre les "
+                              "caméras : le robot a été gêné d'un côté, ou une roue patine.")
+    return float(kc), detail, ""
+
+
+def crabe_a_installer(r, chemin_roues, chemin_ino=CHEMIN_INO):
+    """Facteur de crabe à écrire dans config/roues.json : (facteur ou None,
+    d'où il vient, phrase pour le journal).
+
+    Celui de cette calibration s'il est sûr. Sinon celui du fichier déjà en
+    place, s'il est encore valable (mêmes DIAMETRE_MM et L_MM, valeur
+    plausible) : un facteur mesuré il y a quelques jours sur le même robot vaut
+    bien mieux que pas de correction du tout (le robot ne ferait que 80 % du
+    crabe demandé). Sinon None : le crabe prend le facteur de la ligne droite."""
+    kc, _, _ = crabe_mesure(r)
+    if kc is not None:
+        return kc, "mesuré par cet essai", f"Crabe : le Pi corrigera le crabe avec le facteur mesuré, {kc:.4f}."
+    ancien = charger_roues(chemin_roues, chemin_ino)[2]         # None si pas de fichier, ou plus valable
+    if ancien is not None:
+        d = json.load(open(chemin_roues, encoding="utf-8"))
+        origine = d.get("origine_crabe") or ""
+        if not origine.startswith("gardé"):
+            origine = f"gardé de l'essai {d.get('essai')} ({d.get('date')})"
+        return ancien, origine, (f"Crabe : pas de mesure sûre dans cet essai ; le facteur de crabe déjà en place "
+                                 f"est gardé ({ancien:.4f}, {origine}).")
+    return None, None, ("Crabe : pas de mesure sûre dans cet essai et pas de facteur déjà en place : le crabe n'est "
+                        "PAS corrigé (le robot fera environ 80 % du crabe demandé, comme avant). Refais la "
+                        "calibration pour le mesurer.")
 
 
 def controler(c):
@@ -131,7 +195,8 @@ def controler(c):
     manque = phases_manquantes(c["meta"])
     sortie.append(controle(
         "séquence complète", not manque,
-        "les 7 phases ont été enregistrées" if not manque else f"phases manquantes : {', '.join(manque)}",
+        f"les {len(phases_prevues(c['meta']))} phases ont été enregistrées" if not manque
+        else f"phases manquantes : {', '.join(manque)}",
         "L'enregistrement s'est arrêté avant la fin (Ctrl+C, Arduino débranché, plus de batterie ?). Refais-le."))
 
     for nom, message in c["erreurs"].items():
@@ -229,6 +294,13 @@ def controler(c):
         else:
             conseil = ""
         sortie.append(controle("roues plausibles", not conseil, detail, conseil))
+        # Le crabe ne bloque pas l'installation : les caméras et la ligne droite
+        # sont indispensables pour rouler, le crabe fait seulement gagner du temps.
+        _, detail, conseil = crabe_mesure(r)
+        sortie.append(controle(
+            "crabe mesuré", not conseil, detail,
+            conseil + " Ce contrôle n'empêche pas d'installer le reste ; pour mesurer le crabe, refais la "
+            "calibration avec 50 cm libres à gauche du robot.", bloquant=False))
     return sortie
 
 
@@ -275,8 +347,12 @@ def installer(c, proposition, base, essai, journal):
                    calibration={"essai": rel(essai), "date": datetime.now().strftime("%d/%m/%Y %H:%M"),
                                 "rapport": rel(os.path.join(essai, "rapport_calibration.txt"))})
     r = c["roues"]
-    roues = sauver_roues(os.path.join(config, "roues.json"), r["facteur_distance"], abs(r["facteur_rotation"]),
-                         essai=rel(essai), date=datetime.now().strftime("%d/%m/%Y %H:%M"))
+    chemin_roues = os.path.join(config, "roues.json")
+    # À lire AVANT d'écrire le nouveau fichier : le facteur de crabe déjà en place peut être gardé.
+    crabe, origine_crabe, phrase_crabe = crabe_a_installer(r, chemin_roues)
+    roues = sauver_roues(chemin_roues, r["facteur_distance"], abs(r["facteur_rotation"]),
+                         essai=rel(essai), date=datetime.now().strftime("%d/%m/%Y %H:%M"),
+                         facteur_crabe=crabe, origine_crabe=origine_crabe)
     loc_prop = os.path.join(proposition, "localisabilite")
     if os.path.isdir(loc_prop):
         loc = os.path.join(base, "donnees", "localisabilite")
@@ -296,6 +372,7 @@ def installer(c, proposition, base, essai, journal):
         e = roues["equivalent_base_pilotee"]
         journal(f"Roues : le Pi corrige lui-même ; ne touche pas à base_pilotee.ino (équivalent, pour info : "
                 f"DIAMETRE_MM = {e['DIAMETRE_MM']}, L_MM = {e['L_MM']}).")
+    journal(phrase_crabe)
     return hist
 
 
@@ -414,6 +491,9 @@ def main():
     ap.add_argument("--port", default="/dev/ttyACM0", help="port série de l'Arduino (robot réel)")
     ap.add_argument("--simulation", action="store_true", help="robot et caméras simulés (aucun matériel)")
     ap.add_argument("--cameras-vraies", help="simulation : caméras réellement montées (sinon --cameras)")
+    ap.add_argument("--sim-glissement", type=float, nargs=3, metavar=("AVANT", "CRABE", "ROTATION"),
+                    help="simulation : part du déplacement perdue par les roues (défaut 0.04 0.10 0.06 ; "
+                         "le vrai robot du 03/12/2026 : 0 0.21 0)")
     ap.add_argument("--cameras", default=CONFIG_CAMERAS,
                     help="caméras à enregistrer (seuls les connecteurs comptent, le montage est mesuré)")
     ap.add_argument("--depart", type=float, nargs=3, default=(1500.0, 1000.0, 0.0), metavar=("X", "Y", "CAP"))
@@ -445,12 +525,15 @@ def main():
         arguments = ["--cameras", args.cameras, "--depart"] + [str(v) for v in args.depart] + ["--sortie", essai]
         if args.simulation:
             arguments += ["--simulation"] + (["--cameras-vraies", args.cameras_vraies] if args.cameras_vraies else [])
+            if args.sim_glissement:
+                arguments += ["--sim-glissement"] + [str(v) for v in args.sim_glissement]
             journal("=== 1/4 Enregistrement simulé de la séquence ===")
         else:
             arguments += ["--port", args.port]
-            journal("=== 1/4 Enregistrement : le robot va rouler seul ~35 s ===")
-            journal("Robot au centre de la table, avant vers le côté bleu, 60 cm libres devant, "
-                    "main sur l'interrupteur des moteurs.")
+            journal("=== 1/4 Enregistrement : le robot va rouler seul ~40 s ===")
+            journal("Robot au centre de la table, avant vers le côté bleu, 60 cm libres devant et 50 cm libres sur "
+                    "sa gauche, main sur l'interrupteur des moteurs.")
+            journal("Il avance, fait un tour sur place, recule, puis glisse de 40 cm sur sa gauche et revient.")
             journal("Les caméras et l'Arduino démarrent (quelques secondes), puis le programme attend que tu "
                     "appuies sur Entrée pour faire partir le robot.")
         code, _ = lancer("scripts.enregistrer_calibration", arguments, journal)
@@ -476,8 +559,10 @@ def main():
     journal("\n=== 3/4 Contrôles ===")
     controles = controler(c)
     for k in controles:
-        journal(f"[{'OK' if k['ok'] else 'ÉCHEC'}] {k['titre']} : {k['detail']}")
-    echecs = [k for k in controles if not k["ok"]]
+        marque = "OK" if k["ok"] else ("ÉCHEC" if k["bloquant"] else "À REVOIR")
+        journal(f"[{marque}] {k['titre']} : {k['detail']}")
+    echecs = [k for k in controles if not k["ok"] and k["bloquant"]]
+    a_revoir = [k for k in controles if not k["ok"] and not k["bloquant"]]
     rapport = {"essai": rel(essai), "date": datetime.now().isoformat(timespec="seconds"), "controles": controles,
                "cameras": [cam.en_dict() for cam in c["cameras"]], "roues": c["roues"],
                "constantes_arduino": constantes_arduino(), "installe": False}
@@ -487,7 +572,7 @@ def main():
     installe = False
     if echecs and not args.forcer:
         journal("Rien n'a été remplacé : la configuration actuelle reste en place.\nCe qu'il faut faire :")
-        for k in echecs:
+        for k in echecs + a_revoir:
             journal(f"  - {k['titre']} : {k['conseil']}")
     else:
         if echecs:
@@ -523,6 +608,8 @@ def main():
                     hist = installer(c, proposition, base, essai, journal)
                     rapport.update(installe=True, installe_dans=rel(base), sauvegarde=rel(hist))
                     installe = True
+                    for k in a_revoir:
+                        journal(f"À REVOIR, {k['titre']} : {k['conseil']}")
                 except OSError as e:
                     journal(f"ERREUR pendant l'installation : {e}")
                     journal("La configuration d'avant est dans le dossier le plus récent de config/historique/ "
@@ -534,6 +621,8 @@ def main():
                         with open(chemin_vraies, "w", encoding="utf-8") as f:
                             json.dump({"cameras": c["meta"]["cameras_vraies"]}, f, indent=2, ensure_ascii=False)
                         vraies = ["--cameras-vraies", rel(chemin_vraies)]
+                    if args.sim_glissement:                      # le même robot simulé qu'à la calibration
+                        vraies += ["--sim-glissement"] + [f"{v:g}" for v in args.sim_glissement]
                     journal("Pour piloter ce robot simulé avec cette calibration :")
                     journal("  python -m scripts.piloter --simulation --depart 300 1000 0 "
                             f"--cameras {rel(os.path.join(base, 'config', 'cameras.json'))} "

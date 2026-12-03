@@ -577,7 +577,7 @@ python -m simulateur.verifier
 ```
 
 La première joue 7 matchs (2 à 3 minutes), la seconde 41 (35 minutes à
-l'étape 13 ; un quart d'heure environ depuis l'étape 14, PC branché). Le
+l'étape 13 ; 5 minutes depuis l'étape 14, PC branché : 290 s mesurées). Le
 03/12/2026, à la fin de l'étape 13 puis de l'étape 14 : **mêmes gestes et
 mêmes points dans 41 matchs sur 41**, dont les 6 matchs de Jean, et des cartes
 de cases libres identiques. Les pierres posées par terre, pour rentrer ou pour avancer,
@@ -593,3 +593,11 @@ n'est pas le même en JavaScript et en Python.
 Différences avec le vrai robot : pas de caméras (seulement une erreur de
 position de ± 5 mm), pas de glissement des roues, calculs instantanés, et notre
 robot connaît toujours la position exacte de l'adversaire.
+
+Le glissement compte : le 03/12/2026, le vrai robot ne faisait que 79 % du
+crabe demandé et posait le mur D2 à 70 s, contre 56 s ici. La même partie
+jouée en Python avec un robot qui glisse autant le pose à 62,3 s : 6,5 s
+des 14 s d'écart viennent de là. Depuis l'étape 15, la calibration mesure ce
+glissement et le Pi le corrige (`facteur_crabe`, voir le `README.md` du
+dossier `localisation_tapis`) ; avec la correction, la même partie pose D2 à
+56,1 s.

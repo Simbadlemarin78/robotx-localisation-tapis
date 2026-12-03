@@ -5,6 +5,7 @@ __pycache__/
 
 # Données produites par le robot ou par les essais (restent sur le Pi / le PC, pas dans git)
 donnees/calibration/
+donnees/bac_a_sable/
 donnees/pilotage/
 donnees/resultats/
 donnees/features_carte_*.npz
