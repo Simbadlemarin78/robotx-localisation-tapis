@@ -83,6 +83,11 @@ PHASES_CRABE = ("crabe_gauche", "arret4", "crabe_droite", "arret5")
 # (phase de crabe, arrêt d'avant, arrêt d'après)
 TRAJETS_CRABE = (("crabe_gauche", "arret3", "arret4"), ("crabe_droite", "arret4", "arret5"))
 
+# Alignement de la direction de deux caméras (accorder_lacets)
+ACCORD_IMAGES_MIN = 10
+ACCORD_ETENDUE_MAX_DEG = 1.0       # 0,7° environ sur les essais du vrai robot du 03/12/2026
+ACCORD_ECART_MAX_DEG = 4.0         # au-delà : ce n'est plus un défaut de mesure
+
 
 def hors_crabe(images):
     """Les images de la séquence, sans celles de l'aller-retour en crabe."""
@@ -136,8 +141,9 @@ def poses_une_camera(dossier, images, cam_robot, modele, depart, carte, focale, 
     return poses, K, D
 
 
-def geometrie(poses, phases_meta):
-    """Montage de la caméra sur le robot d'après ses poses au-dessus de la table."""
+def geometrie(poses, phases_meta, lacet_impose=None):
+    """Montage de la caméra sur le robot d'après ses poses au-dessus de la table.
+    lacet_impose : direction déjà connue (voir accorder_lacets)."""
     P = {k: np.array([p[2][k] for p in poses]) for k in ("x", "y", "hauteur", "direction", "inclinaison", "roulis")}
     phase = np.array([p[1] for p in poses])
     t = np.array([p[0] for p in poses])
@@ -162,6 +168,8 @@ def geometrie(poses, phases_meta):
     if not lacets:
         raise RuntimeError("Pas assez d'images en ligne droite pour le lacet.")
     lacet = moyenne_angles_deg(lacets)
+    if lacet_impose is not None:
+        lacet = lacet_impose
     res["lacet"] = float(normaliser_angle_deg(lacet))
     res["lacet_p5_p95"] = [round(float(v), 2) for v in np.percentile(
         [float(ecart_angle_deg(l, lacet)) + lacet for l in lacets], [5, 95])]
@@ -278,6 +286,38 @@ def mesurer_crabe(meta, vitesses, cameras, resultats):
     return sortie
 
 
+def accorder_lacets(sortie, journal=print):
+    """Deux caméras rigides voient le même cap. Mais le lacet de chacune est
+    mesuré en supposant que le robot roule tout droit : s'il tourne d'un degré
+    en avançant, la caméra qui ne reconnaît le tapis que sur un bout du trajet
+    a un lacet faux. On garde donc celui de la caméra qui a le plus d'images en
+    ligne droite, et on aligne l'autre, par les images prises aux mêmes
+    instants (hors crabe). Seulement si l'écart est CONSTANT : un écart qui
+    change veut dire qu'une caméra bouge, et le contrôle doit le voir."""
+    if len(sortie["cameras"]) != 2:
+        return
+    droites = {n: sum(p[1] in ("avance", "recul") for p in L) for n, L in sortie["poses"].items()}
+    autre, ref = sorted(sortie["cameras"], key=lambda c: droites[c.nom])
+    pr = {round(p[0], 3): p for p in sortie["poses"][ref.nom] if p[1] not in PHASES_CRABE}
+    ecarts = [float(ecart_angle_deg(p[2]["direction"] - autre.montage.lacet_deg,
+                                    pr[round(p[0], 3)][2]["direction"] - ref.montage.lacet_deg))
+              for p in sortie["poses"][autre.nom] if round(p[0], 3) in pr]
+    if len(ecarts) < ACCORD_IMAGES_MIN:
+        journal(f"Direction des caméras : seulement {len(ecarts)} images prises en même temps, pas d'alignement.")
+        return
+    etendue = float(np.ptp(np.percentile(ecarts, [5, 95])))
+    ecart = float(np.median(ecarts))
+    if etendue > ACCORD_ETENDUE_MAX_DEG or abs(ecart) > ACCORD_ECART_MAX_DEG:
+        journal(f"Direction des caméras : écart {ecart:+.2f}°, qui varie de {etendue:.2f}° : pas d'alignement.")
+        return
+    g = geometrie(sortie["poses"][autre.nom], sortie["meta"]["phases"], autre.montage.lacet_deg + ecart)
+    sortie["resultats"][autre.nom].update(g, lacet_aligne_de_deg=ecart)
+    m = autre.montage
+    m.lacet_deg, m.x_mm, m.y_mm = g["lacet"], g["x_mm"], g["y_mm"]
+    journal(f"Direction des caméras : {autre.nom} alignée sur {ref.nom}, {ecart:+.2f}° (écart constant à "
+            f"{etendue:.2f}° près, {len(ecarts)} images).")
+
+
 def _montage_passe(g):
     return {k: g[k] for k in CONVERGENCE}
 
@@ -387,6 +427,8 @@ def calibrer(essai, focale="libre", passes=2, amorcage="tags", dossier_optique=C
             modele.sauver(chemin, essai=os.path.basename(os.path.normpath(essai)))
             courante.modele = os.path.relpath(chemin, RACINE).replace("\\", "/")
         sortie["cameras"].append(courante)
+
+    accorder_lacets(sortie, journal)
 
     # Roues
     ph = meta["phases"]
