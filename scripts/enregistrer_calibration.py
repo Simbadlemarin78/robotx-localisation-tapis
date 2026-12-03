@@ -1,14 +1,20 @@
 """
 Enregistrer une séquence de calibration : le robot roule tout seul sur le
-tapis pendant ~35 s et on garde les images de chaque caméra et les vitesses
+tapis pendant ~40 s et on garde les images de chaque caméra et les vitesses
 appliquées par l'Arduino. Le calcul se fait ensuite avec
 scripts/calibrer_en_roulant.py (sur le Pi ou sur l'ordinateur).
 
 Séquence (lente, pour des images nettes) :
   arrêt 1,5 s ; avance 500 mm ; arrêt ; tour complet sur place vers la
-  gauche ; arrêt ; recul 500 mm ; arrêt.
+  gauche ; arrêt ; recul 500 mm ; arrêt ; crabe de 400 mm vers la gauche
+  (le robot glisse sur le côté sans tourner) ; arrêt ; crabe de 400 mm vers
+  la droite ; arrêt.
+L'aller-retour en crabe sert à mesurer combien le robot glisse sur le côté
+(facteur_crabe de config/roues.json) : sur le vrai robot, il ne fait
+qu'environ 80 % du crabe que l'Arduino croit faire.
 Place le robot au centre de la table, avant tourné vers le côté bleu
-(pose 1500, 1000, 0), à 10 cm et 10° près. Il lui faut 60 cm libres devant.
+(pose 1500, 1000, 0), à 10 cm et 10° près. Il lui faut 60 cm libres devant
+et 50 cm libres sur sa gauche.
 
 Les caméras enregistrées sont celles de config/cameras.json (connecteurs 0
 et 1). Leur montage n'a pas besoin d'être juste : les images sont gardées
@@ -47,6 +53,11 @@ V = 100.0                       # mm/s : 0,4 mm de flou de bougé avec 4 ms de t
 W = 0.4                         # rad/s
 DISTANCE = 500.0                # mm
 ARRET = 1.5                     # s
+# Crabe : plus vite que la ligne droite. Seuls les arrêts avant et après
+# servent à la mesure (pas les images en mouvement), et sur les matchs du
+# 03/12/2026 le glissement est à peu près le même de 75 à 600 mm/s (0,78 à 0,83).
+V_CRABE = 150.0                 # mm/s
+DISTANCE_CRABE = 400.0          # mm
 
 
 def sequence():
@@ -55,7 +66,9 @@ def sequence():
     return [("arret0", 0, 0, 0, ARRET),
             ("avance", V, 0, 0, DISTANCE / V), ("arret1", 0, 0, 0, ARRET),
             ("rotation", 0, 0, W, 2 * math.pi / W), ("arret2", 0, 0, 0, ARRET),
-            ("recul", -V, 0, 0, DISTANCE / V), ("arret3", 0, 0, 0, ARRET)]
+            ("recul", -V, 0, 0, DISTANCE / V), ("arret3", 0, 0, 0, ARRET),
+            ("crabe_gauche", 0, V_CRABE, 0, DISTANCE_CRABE / V_CRABE), ("arret4", 0, 0, 0, ARRET),
+            ("crabe_droite", 0, -V_CRABE, 0, DISTANCE_CRABE / V_CRABE), ("arret5", 0, 0, 0, ARRET)]
 
 
 def main():
@@ -63,6 +76,9 @@ def main():
     ap.add_argument("--cameras", default=CONFIG_CAMERAS)
     ap.add_argument("--simulation", action="store_true")
     ap.add_argument("--cameras-vraies", help="simulation : caméras réellement montées (sinon --cameras)")
+    ap.add_argument("--sim-glissement", type=float, nargs=3, metavar=("AVANT", "CRABE", "ROTATION"),
+                    help="simulation : part du déplacement perdue par les roues (défaut 0.04 0.10 0.06 ; "
+                         "le vrai robot du 03/12/2026 : 0 0.21 0)")
     ap.add_argument("--depart", type=float, nargs=3, default=(1500.0, 1000.0, 0.0), metavar=("X", "Y", "CAP"))
     ap.add_argument("--port", default="/dev/ttyACM0")
     ap.add_argument("--taille", default="1152x648")
@@ -86,7 +102,8 @@ def main():
         gris = charger_gris(os.path.join(DONNEES, "carte_0.5mm.png"))
         sims = [SimulateurVue(gris, 0.5, v.modele_camera(largeur, hauteur), v.montage, surechantillonnage=2)
                 for v in vraies]
-        robot = RobotSimule(tuple(args.depart))
+        robot = RobotSimule(tuple(args.depart),
+                            **({"glissement": tuple(args.sim_glissement)} if args.sim_glissement else {}))
         horloge = [0.0]                          # temps simulé : pas besoin d'attendre
 
         def maintenant():
@@ -136,7 +153,8 @@ def main():
 
     phases, lignes_images, lignes_vitesses = [], [], []
     numero = {c.nom: 0 for c in cameras}
-    print("Le robot va rouler seul pendant ~35 s. Main près de l'arrêt d'urgence. Ctrl+C arrête tout.")
+    print("Le robot va rouler seul pendant ~40 s : en avant, un tour sur place, en arrière, puis 40 cm sur sa "
+          "gauche et retour. Main près de l'arrêt d'urgence. Ctrl+C arrête tout.")
     if not args.simulation:
         input("Entrée pour démarrer...")
     t_image = -1.0
@@ -174,8 +192,11 @@ def main():
         csv.writer(f).writerows([["t", "phase", "camera", "fichier"]] + lignes_images)
     with open(os.path.join(args.sortie, "vitesses.csv"), "w", newline="") as f:
         csv.writer(f).writerows([["t", "vx", "vy", "w"]] + lignes_vitesses)
+    # phases_prevues : ce que la séquence devait faire, pour que le calcul sache
+    # si l'aller-retour en crabe était prévu (il ne l'était pas avant le 03/12/2026).
     meta = {"depart": list(args.depart), "taille": args.taille, "simulation": args.simulation, "images_brutes": True,
-            "cameras": [c.en_dict() for c in cameras], "phases": phases}
+            "cameras": [c.en_dict() for c in cameras], "phases_prevues": [p[0] for p in sequence()],
+            "phases": phases}
     if args.simulation:
         meta["cameras_vraies"] = [v.en_dict() for v in vraies]
         meta["glissement_simule"] = list(robot.glissement)

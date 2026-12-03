@@ -260,16 +260,16 @@ même dérive.
 
 ## Calibrer un nouveau robot en une commande
 
-Robot posé au centre de la table (1500, 1000), avant vers le côté bleu, à 10 cm et 10° près, 60 cm libres devant, main sur l'interrupteur des moteurs. Sur le Pi :
+Robot posé au centre de la table (1500, 1000), avant vers le côté bleu, à 10 cm et 10° près, 60 cm libres devant et 50 cm libres sur sa gauche, main sur l'interrupteur des moteurs. Sur le Pi :
 
 ```bash
 python3 -m scripts.calibrer_robot --port /dev/ttyACM0
 ```
 
-Le robot roule seul ~35 s (séquence ci-dessous), puis tout se fait sans rien renseigner :
+Le robot roule seul ~40 s (séquence ci-dessous ; depuis le 03/12/2026 elle finit par 40 cm en crabe vers la gauche du robot, puis retour), puis tout se fait sans rien renseigner :
 
-1. montage de chaque caméra, amorcé par les tags ArUco (connecteur, image à l'envers, hauteur, inclinaison, direction, position sur le robot, focale), et facteurs des roues ;
-2. contrôles : séquence complète ; au moins 25 images reconnues et 25 % des images par caméra ; mesures stables (dispersion p5–p95 ≤ 12 mm en hauteur, ≤ 1,5° en inclinaison et roulis, ≤ 3° en lacet, ≤ 20 mm en x et y ; résidu ≤ 2,5 px ; montage qui ne bouge plus d'une passe à l'autre) ; montage plausible ; les deux caméras d'accord sur la position du robot (centre de rotation à ≤ 10 mm, robot à l'arrêt à ≤ 15 mm et 1,5°) ; roues plausibles (distance × 0,8–1,25, rotation × 0,7–1,4, dans le bon sens, aller et retour cohérents) ;
+1. montage de chaque caméra, amorcé par les tags ArUco (connecteur, image à l'envers, hauteur, inclinaison, direction, position sur le robot, focale), et facteurs des roues (ligne droite, rotation, crabe) ;
+2. contrôles : séquence complète ; au moins 25 images reconnues et 25 % des images par caméra ; mesures stables (dispersion p5–p95 ≤ 12 mm en hauteur, ≤ 1,5° en inclinaison et roulis, ≤ 3° en lacet, ≤ 20 mm en x et y ; résidu ≤ 2,5 px ; montage qui ne bouge plus d'une passe à l'autre) ; montage plausible ; les deux caméras d'accord sur la position du robot (centre de rotation à ≤ 10 mm, robot à l'arrêt à ≤ 15 mm et 1,5°) ; roues plausibles (distance × 0,8–1,25, rotation × 0,7–1,4, dans le bon sens, aller et retour cohérents) ; crabe mesuré (× 0,5–1,25, dans le bon sens, mesures à moins de 0,10 les unes des autres). Ce dernier contrôle ne bloque rien : s'il échoue, il est marqué « À REVOIR », le reste est installé, et le facteur de crabe déjà en place est gardé ;
 3. si tout est bon : carte de localisabilité recalculée pour ce montage (~2 min sur PC, plus sur le Pi), puis installation de `config/cameras.json`, `config/camera_<nom>_calibree.json`, `config/roues.json` et `donnees/localisabilite/`. L'ancienne configuration est copiée dans `config/historique/<date>/`. Sinon rien n'est remplacé et le rapport dit quoi faire pour chaque contrôle en échec.
 
 Rapport : `donnees/calibration/<date>/rapport_calibration.txt` (et `.json`). Après chaque nouveau roulage, seuls les 3 plus récents sont gardés dans `donnees/calibration/` (~100 Mo chacun avec leurs images ; celui de la configuration installée n'est jamais effacé) : `--garder-roulages N` pour en garder plus, `0` pour ne rien effacer. Autres usages :
@@ -282,7 +282,48 @@ python -m scripts.calibrer_robot --simulation --cameras-vraies config/simulation
 
 En simulation, l'installation se fait dans un bac à sable (`donnees/bac_a_sable/`) : la vraie configuration n'est jamais touchée ; la commande de pilotage simulé avec ce résultat est écrite à la fin du rapport.
 
-**Roues : plus rien à recopier dans `base_pilotee.ino`.** `config/roues.json` contient les facteurs mesurés (distance vraie / distance crue par l'Arduino, idem en rotation) ; `scripts.piloter` les applique : consignes envoyées divisées par ces facteurs, vitesses renvoyées par l'Arduino multipliées (`tapis/roues.py`). Le fichier note les `DIAMETRE_MM` et `L_MM` de `arduino/base_pilotee/base_pilotee.ino` au moment de la mesure (garde ce fichier identique au programme téléversé) ; si on les change ensuite, la correction n'est plus appliquée et `piloter` demande de refaire la calibration. `--roues aucun` désactive la correction.
+**Roues : plus rien à recopier dans `base_pilotee.ino`.** `config/roues.json` contient les facteurs mesurés (distance vraie / distance crue par l'Arduino, idem en rotation et en crabe) ; `scripts.piloter` les applique : consignes envoyées divisées par ces facteurs, vitesses renvoyées par l'Arduino multipliées (`tapis/roues.py`). Le fichier note les `DIAMETRE_MM` et `L_MM` de `arduino/base_pilotee/base_pilotee.ino` au moment de la mesure (garde ce fichier identique au programme téléversé) ; si on les change ensuite, la correction n'est plus appliquée et `piloter` demande de refaire la calibration. `--roues aucun` désactive la correction.
+
+**Crabe : un facteur à part (étape 15, 03/12/2026).** Les rouleaux des roues mecanum glissent bien plus sur le côté qu'en ligne droite. Sur les 4 premiers matchs du vrai robot (03/12), il ne faisait que 79 % du crabe demandé (0,77 à 0,79 selon le match, 0,78 vers la gauche comme vers la droite, 0,78 à 0,83 à vitesse stable de 75 à 600 mm/s), contre 98 à 104 % en avant et en arrière. La calibration ne le mesurait pas et `tapis/roues.py` appliquait au crabe le facteur de la ligne droite : à chaque déplacement en crabe le robot arrivait court, puis rattrapait l'écart avec les caméras. Le filtre de Kalman apprenait bien ce glissement, mais seulement pour estimer la pose (pas pour corriger la consigne), et il repartait de 1 à chaque lancement.
+
+Depuis l'étape 15 :
+- la séquence de calibration finit par un aller-retour en crabe : 400 mm vers la gauche du robot à 150 mm/s, arrêt, retour, arrêt (le vrai robot fera environ 32 cm) ;
+- `calibrer_en_roulant` mesure le déplacement du centre du robot entre ces arrêts, une mesure par caméra et par sens, et le divise par ce que l'Arduino croit avoir fait : c'est `facteur_crabe`. Les images de l'aller-retour ne servent qu'à cela : l'optique et le montage des caméras se calculent sur les 7 premières phases, exactement comme avant ;
+- `config/roues.json` reçoit `facteur_crabe`, et `piloter` envoie `vy / facteur_crabe` à l'Arduino et multiplie par `facteur_crabe` la vitesse de crabe qu'il renvoie ;
+- sans `facteur_crabe` dans le fichier (calibration d'avant l'étape 15), rien ne change : le crabe prend le facteur de la ligne droite, et `piloter` le dit au démarrage ;
+- si la mesure du crabe n'est pas sûre (arrêts pas vus, valeur hors de 0,5–1,25, mesures qui diffèrent de plus de 0,10), le reste de la calibration est installé quand même, et le facteur de crabe déjà en place est gardé (`origine_crabe` dans le fichier dit d'où il vient). Sans facteur en place, le crabe n'est pas corrigé et le rapport le dit.
+
+Limite : l'Arduino plafonne la vitesse à 600 mm/s dans ses unités. Avec un facteur de 0,79, un crabe pur ne dépasse donc pas 474 mm/s en vrai (la direction est gardée, le robot arrive juste un peu plus tard que prévu).
+
+`--sim-glissement AVANT CRABE ROTATION` (dans `calibrer_robot`, `enregistrer_calibration` et `piloter`, en simulation seulement) règle le glissement du robot simulé ; `0 0.21 0` imite le vrai robot du 03/12.
+
+Mesures de l'étape 15 : des simulations, et un vrai enregistrement recalculé. Le vrai robot n'a pas encore roulé avec cette version.
+
+- **Partie simulée sans caméras** (`jeu/partie.py`, position connue exactement), robot qui ne fait que 79 % du crabe demandé. Mêmes chiffres en bleu et en jaune :
+
+| Robot | 4e pile prise | B1 posé | D2 posé | Fin | Points |
+|---|---|---|---|---|---|
+| sans glissement | 18,2 s | 24,5 s | 55,8 s | 89,3 s | 89 |
+| crabe à 79 %, sans correction | 20,9 s | 28,2 s | 62,3 s | 96,6 s | 89 |
+| crabe à 79 %, corrigé | 18,5 s | 24,8 s | 56,1 s | 89,6 s | 89 |
+
+- **Pilotage simulé complet** (caméras simulées et filtre de Kalman, `piloter --simulation --demarrer-partie --vmax 600 --sim-glissement 0 0.21 0`, départ `--depart 2750 1000 180` en bleu et `250 1000 0` en jaune). Un seul match par ligne, PC au calme :
+
+| Match | 4e pile prise | B1 posé | D2 posé | Fin | Points |
+|---|---|---|---|---|---|
+| bleu, sans correction | 21,8 s | 29,2 s | 64,1 s | 94,9 s | 83 |
+| bleu, corrigé | 19,4 s | 25,6 s | 57,6 s | 91,8 s | 89 |
+| jaune, sans correction | 22,2 s | 29,6 s | 65,2 s | 96,1 s | 83 |
+| jaune, corrigé | 19,6 s | 26,0 s | 58,0 s | 91,9 s | 89 |
+| **vrai match bleu du 03/12** (pas corrigé) | 24,2 s | 36,8 s | 70,3 s | 99,5 s | 62 |
+
+  La correction fait gagner 6,5 s sur D2 en bleu et 7,2 s en jaune. Elle laisse le temps de poser la tour T4 : 89 points au lieu de 83.
+  Le vrai match reste plus lent que la simulation sans correction. Une partie de l'écart est connue : le vrai robot a mis 12,6 s entre la 4e pile et B1, contre 7,4 s en simulation, parce que ses caméras ne voyaient plus le tapis.
+  Sur ce PC, la simulation ne traite que 5 images par seconde (19 sur le Pi).
+- **Arrivées** (`scripts.analyser_pilotage` sur ces 4 matchs) : distance entre le robot simulé et sa cible, 2 à 11 mm sans correction, 3 à 10 mm avec. La correction ne dégrade pas la précision.
+- **Calibration simulée** (`python -m scripts.calibrer_robot --simulation --cameras-vraies config/simulation_cameras_vraies.json --sim-glissement 0 0.21 0`) : crabe mesuré 0,7904 pour 0,7900 réglé (4 mesures, de 0,788 à 0,792). Ligne droite 0,9970 et rotation 0,9997 pour 1 réglé. Montage des caméras retrouvé à 0,1 mm et 0,03° près, tous les contrôles bons, localisabilité 94 %
+- **Vraie calibration du 01/12** (`essai3`, enregistrée sans aller-retour en crabe), recalculée avec le code d'avant et avec celui-ci : mêmes caméras, mêmes roues (distance × 0,9964, rotation × 1,0100) et mêmes contrôles, valeur par valeur. Le nouveau code ajoute seulement une ligne : crabe pas mesuré, ancienne séquence
+- `python -m pytest -q` : 147 tests réussis, 2 sautés.
 
 Essais du 01/12/2026 :
 - simulation, caméras montées autrement que `config/cameras.json` : tous les contrôles OK, montage retrouvé à 0,3 mm et 0,05° près, roues 0,957 et 0,940 pour un glissement réglé à 4 % et 6 %, localisabilité 94 % ; pilotage simulé de 5 cibles avec ce résultat : écart estimation – vraie pose médian 1,6 mm (p95 4,5 mm) avec la correction des roues, 3,3 mm (p95 6,9 mm) sans ;
@@ -290,13 +331,13 @@ Essais du 01/12/2026 :
 
 ## Calibrer les caméras et les roues en roulant sur le tapis
 
-Le tapis sert de mire : pas de damier, pas de mètre. Le robot fait seul une séquence de ~35 s (arrêt, avance de 500 mm, arrêt, tour complet sur place, arrêt, recul de 500 mm, arrêt) en enregistrant ses caméras, puis le calcul donne, pour chaque caméra, la hauteur, l'inclinaison, le roulis, la focale et la distorsion (position 3D de la caméra au-dessus du tapis, image par image), le lacet (en ligne droite : direction regardée − direction du déplacement) et la position x, y sur le robot (pendant le tour : cercle décrit autour du centre du robot), et pour les roues les corrections de `DIAMETRE_MM` et `L_MM`.
+Le tapis sert de mire : pas de damier, pas de mètre. Le robot fait seul une séquence de ~40 s (arrêt, avance de 500 mm, arrêt, tour complet sur place, arrêt, recul de 500 mm, arrêt, puis depuis le 03/12/2026 crabe de 400 mm vers la gauche, arrêt, crabe de 400 mm vers la droite, arrêt) en enregistrant ses caméras, puis le calcul donne, pour chaque caméra, la hauteur, l'inclinaison, le roulis, la focale et la distorsion (position 3D de la caméra au-dessus du tapis, image par image), le lacet (en ligne droite : direction regardée − direction du déplacement) et la position x, y sur le robot (pendant le tour : cercle décrit autour du centre du robot), et pour les roues les corrections de `DIAMETRE_MM` et `L_MM`, et le facteur de crabe (déplacement du centre du robot entre les arrêts de l'aller-retour en crabe, divisé par ce que l'Arduino croit avoir fait). Un essai enregistré avant le 03/12/2026 n'a pas d'aller-retour en crabe : il se calcule comme avant, sans facteur de crabe.
 
 **Rien à renseigner sur les caméras (01/12/2026).** Le calcul commence par un amorçage avec les 4 tags ArUco du tapis (`tapis/amorcage.py`) : dans chaque image où un tag est vu, sa position 3D donne celle de la caméra, sans rien supposer du montage. On en tire la hauteur, l'inclinaison, le roulis, si l'image est à l'envers, la direction regardée et la position approximative sur le robot ; la calibration en roulant affine ensuite tout. Les noms « avant » / « arriere » de `config/cameras.json` ne sont que des étiquettes : le connecteur de chaque caméra suffit. L'enregistrement garde les images brutes du capteur (`"images_brutes": true` dans `sequence.json`) ; les anciens essais, où les images étaient déjà tournées, restent lisibles. Seules conditions : poser le robot à sa pose de départ (centre, cap 0 vers le côté bleu, à 10 cm et 10° près) et que chaque caméra voie au moins un tag pendant la séquence (le tour sur place les fait défiler). Si le robot a tourné dans le mauvais sens, le calcul le signale (signe de `PIVOT_G` à changer dans l'Arduino).
 
 Essai réel du 01/12/2026 (robot de Jean, caméras à 155 mm, connecteurs inversés et images à l'envers par rapport à la configuration par défaut) : l'ancien calcul ne reconnaissait aucune image ; avec l'amorçage, 49 et 52 images sur 89 reconnues, hauteur 155 mm, inclinaisons 27,7° et 23,0°, centres de rotation vus par les deux caméras à 1,7 mm l'un de l'autre. La même situation en simulation : montage retrouvé à 0,7 mm et 0,03° près.
 
-Sur le Pi, robot posé au centre de la table, avant vers le côté bleu (1500, 1000, 0), 60 cm libres devant :
+Sur le Pi, robot posé au centre de la table, avant vers le côté bleu (1500, 1000, 0), 60 cm libres devant et 50 cm libres sur sa gauche :
 
 ```bash
 python3 -m scripts.enregistrer_calibration --port /dev/ttyACM0 --sortie donnees/calibration/essai1

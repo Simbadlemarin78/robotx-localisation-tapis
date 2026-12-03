@@ -23,6 +23,10 @@ On recommence avec le montage trouvé (les couples sont meilleurs), au moins
 
 Roues : distance et angle mesurés par les caméras entre les arrêts, comparés
 à ce que l'Arduino croit avoir fait -> corrections de DIAMETRE_MM et L_MM.
+Crabe : même mesure sur l'aller-retour en crabe de la fin de la séquence
+-> facteur_crabe (les rouleaux des roues mecanum glissent bien plus sur le
+côté qu'en ligne droite). Un essai enregistré avant le 03/12/2026 n'a pas cet
+aller-retour : le reste se calcule comme avant, sans facteur de crabe.
 
   python -m scripts.calibrer_en_roulant --essai donnees/calibration/essai1
   python -m scripts.calibrer_en_roulant --essai donnees/calibration/essai1 --focale libre --diametre 65 --l 150
@@ -71,6 +75,18 @@ MODELE_PAR_DEFAUT = "pi_camera_3"
 # Montage « qui ne bouge plus » d'une passe à la suivante :
 CONVERGENCE = {"hauteur": 2.0, "inclinaison": 0.2, "roulis": 0.3, "lacet": 0.3, "x_mm": 3.0, "y_mm": 3.0}
 PHASES = ("arret0", "avance", "arret1", "rotation", "arret2", "recul", "arret3")
+# Aller-retour en crabe, à la fin de la séquence depuis le 03/12/2026. Ses
+# images ne servent QU'À mesurer le crabe : l'optique et le montage des caméras
+# se calculent sur les 7 premières phases, exactement comme avant. Un crabe qui
+# se passe mal ne peut donc pas abîmer la calibration des caméras.
+PHASES_CRABE = ("crabe_gauche", "arret4", "crabe_droite", "arret5")
+# (phase de crabe, arrêt d'avant, arrêt d'après)
+TRAJETS_CRABE = (("crabe_gauche", "arret3", "arret4"), ("crabe_droite", "arret4", "arret5"))
+
+
+def hors_crabe(images):
+    """Les images de la séquence, sans celles de l'aller-retour en crabe."""
+    return [l for l in images if l["phase"] not in PHASES_CRABE]
 
 
 def lire_essai(dossier):
@@ -97,14 +113,15 @@ def poses_une_camera(dossier, images, cam_robot, modele, depart, carte, focale, 
         if etape.accepte and r.n_inliers >= INLIERS_MIN:
             obj, img = correspondances(modele, cam_robot.montage, r)
             couples.append((float(l["t"]), l["phase"], obj, img))
-    if len(couples) < 10:
-        raise RuntimeError(f"{cam_robot.nom} : seulement {len(couples)} images reconnues sur {len(images)}. "
+    base = [c for c in couples if c[1] not in PHASES_CRABE]
+    if len(base) < 10:
+        raise RuntimeError(f"{cam_robot.nom} : seulement {len(base)} images reconnues sur {len(hors_crabe(images))}. "
                            "Vérifie la pose de départ du robot (--depart à l'enregistrement), que la caméra "
                            "voit bien le tapis (image nette, rien devant l'objectif), et l'amorçage affiché "
                            "plus haut.")
     K, D = modele.K.copy(), np.ravel(modele.distorsion).astype(float).copy()
     if focale == "libre":
-        choix = couples[::max(1, len(couples) // IMAGES_CALIBRATE_MAX)]
+        choix = base[::max(1, len(base) // IMAGES_CALIBRATE_MAX)]
         drapeaux = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_PRINCIPAL_POINT | cv2.CALIB_FIX_ASPECT_RATIO
                     | cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K3)
         _, K, D, _, _ = cv2.calibrateCamera([c[2].astype(np.float32) for c in choix],
@@ -124,10 +141,13 @@ def geometrie(poses, phases_meta):
     P = {k: np.array([p[2][k] for p in poses]) for k in ("x", "y", "hauteur", "direction", "inclinaison", "roulis")}
     phase = np.array([p[1] for p in poses])
     t = np.array([p[0] for p in poses])
-    res = {"images": len(poses), "residu_px_median": float(np.median([p[2]["residu_px"] for p in poses]))}
+    # Montage : sans les images de l'aller-retour en crabe (voir PHASES_CRABE).
+    base = ~np.isin(phase, PHASES_CRABE)
+    res = {"images": int(base.sum()),
+           "residu_px_median": float(np.median([p[2]["residu_px"] for p in poses if p[1] not in PHASES_CRABE]))}
     for k in ("hauteur", "inclinaison", "roulis"):
-        res[k] = float(np.median(P[k]))
-        res[k + "_p5_p95"] = [round(float(v), 2) for v in np.percentile(P[k], [5, 95])]
+        res[k] = float(np.median(P[k][base]))
+        res[k + "_p5_p95"] = [round(float(v), 2) for v in np.percentile(P[k][base], [5, 95])]
 
     # Lacet : direction regardée − direction du déplacement en ligne droite.
     lacets = []
@@ -173,6 +193,30 @@ def geometrie(poses, phases_meta):
     ph = phase[mm][ordre]
     res["rotation_mesuree_deg"] = (float(np.median(d[ph == "arret2"]) - np.median(d[ph == "arret1"]))
                                    if (ph == "arret1").any() and (ph == "arret2").any() else None)
+
+    # Crabe : déplacement du CENTRE du robot entre deux arrêts, vu dans le
+    # repère du robot (x vers l'avant, y vers la gauche). On passe par le centre
+    # parce que le cap peut tourner d'un degré pendant le crabe : la caméra, à
+    # 15 cm du centre, se déplace alors de quelques millimètres de plus ou de moins.
+    def centre(nom):
+        mm = phase == nom
+        if mm.sum() < 2:
+            return None
+        cap = moyenne_angles_deg(P["direction"][mm]) - lacet
+        c, s = math.cos(math.radians(cap)), math.sin(math.radians(cap))
+        return (float(np.median(P["x"][mm])) - (c * res["x_mm"] - s * res["y_mm"]),
+                float(np.median(P["y"][mm])) - (s * res["x_mm"] + c * res["y_mm"]), cap)
+
+    for nom, avant, apres in TRAJETS_CRABE:
+        a0, a1 = centre(avant), centre(apres)
+        if a0 is None or a1 is None:
+            res[nom + "_mesure_mm"] = res[nom + "_avance_mm"] = res[nom + "_rotation_deg"] = None
+            continue
+        cap = math.radians(moyenne_angles_deg([a0[2], a1[2]]))
+        dx, dy = a1[0] - a0[0], a1[1] - a0[1]
+        res[nom + "_mesure_mm"] = -math.sin(cap) * dx + math.cos(cap) * dy      # > 0 vers la gauche du robot
+        res[nom + "_avance_mm"] = math.cos(cap) * dx + math.sin(cap) * dy       # > 0 vers l'avant
+        res[nom + "_rotation_deg"] = float(ecart_angle_deg(a1[2], a0[2]))
     return res
 
 
@@ -186,10 +230,52 @@ def commande(vitesses, phases, debut, fin, colonne):
     return float(np.sum(vitesses[m, colonne] * dt[m]))
 
 
+def phases_prevues(meta):
+    """Phases que l'enregistrement devait faire. Les essais d'avant le
+    03/12/2026 ne le disent pas : c'était la séquence sans crabe."""
+    return tuple(meta.get("phases_prevues") or PHASES)
+
+
+def crabe_prevu(meta):
+    return all(p in phases_prevues(meta) for p in PHASES_CRABE)
+
+
 def phases_manquantes(meta):
     """Phases de la séquence absentes ou pas terminées (essai interrompu)."""
     finies = {p["nom"] for p in meta.get("phases", []) if "fin" in p}
-    return [p for p in PHASES if p not in finies]
+    return [p for p in phases_prevues(meta) if p not in finies]
+
+
+def mesurer_crabe(meta, vitesses, cameras, resultats):
+    """Glissement en crabe d'un essai complet : ce que les caméras ont mesuré
+    entre les arrêts, divisé par ce que l'Arduino croit avoir fait (une mesure
+    par caméra et par sens). Renvoie les entrées « crabe » de roues.
+
+    facteur_crabe : moyenne des mesures, None sans mesure. C'est
+    scripts/calibrer_robot.py qui décide s'il est assez sûr pour être installé.
+    derive_avant_crabe : avance parasite, en mm par mm de crabe vers la gauche
+    (le robot ne part pas tout à fait à angle droit de son axe)."""
+    sortie = {"crabe_prevu": crabe_prevu(meta), "facteur_crabe": None, "mesures_crabe": [],
+              "crabe_gauche_arduino_mm": None, "crabe_droite_arduino_mm": None,
+              "derive_avant_crabe": None, "rotation_crabe_deg": None}
+    if not sortie["crabe_prevu"]:
+        return sortie
+    ph = meta["phases"]
+    mesures, derives, rotations = [], [], []
+    for nom, _, apres in TRAJETS_CRABE:
+        ref = commande(vitesses, ph, nom, apres, 2)                # > 0 vers la gauche, < 0 vers la droite
+        sortie[nom + "_arduino_mm"] = abs(ref)
+        for c in cameras:
+            g = resultats[c.nom]
+            if g.get(nom + "_mesure_mm") is None or abs(ref) <= 1:
+                continue
+            mesures.append(g[nom + "_mesure_mm"] / ref)
+            derives.append(g[nom + "_avance_mm"] / ref)
+            rotations.append(abs(g[nom + "_rotation_deg"]))
+    if mesures:
+        sortie.update(mesures_crabe=mesures, facteur_crabe=float(np.mean(mesures)),
+                      derive_avant_crabe=float(np.mean(derives)), rotation_crabe_deg=float(np.max(rotations)))
+    return sortie
 
 
 def _montage_passe(g):
@@ -213,7 +299,9 @@ def calibrer(essai, focale="libre", passes=2, amorcage="tags", dossier_optique=C
       erreurs : {nom: message} ;
       roues : distances et angles crus par l'Arduino, mesures des caméras,
               facteur_distance et facteur_rotation (signé : < 0 si le robot a
-              tourné à l'envers ; None sans mesure)."""
+              tourné à l'envers ; None sans mesure), et les entrées de
+              mesurer_crabe() (facteur_crabe None si l'essai n'a pas
+              d'aller-retour en crabe ou si les caméras n'ont pas vu ses arrêts)."""
     meta, images, vitesses = lire_essai(essai)
     largeur, hauteur = (int(v) for v in meta["taille"].split("x"))
     carte = charger_carte_grille(os.path.join(DONNEES, "carte_1mm.png"))
@@ -241,7 +329,7 @@ def calibrer(essai, focale="libre", passes=2, amorcage="tags", dossier_optique=C
         tourner = False
         info_amorcage = None
         if amorcage == "tags":
-            a = amorcer(essai, imgs, modele, meta["depart"], meta["phases"], vitesses)
+            a = amorcer(essai, hors_crabe(imgs), modele, meta["depart"], meta["phases"], vitesses)
             if a is None:
                 journal(f"{cam.nom} (connecteur {cam.index}) : aucun tag ArUco exploitable dans ses images ; "
                         "amorçage avec le montage de config/cameras.json.")
@@ -271,7 +359,7 @@ def calibrer(essai, focale="libre", passes=2, amorcage="tags", dossier_optique=C
                 modele = copy.deepcopy(modele)
                 modele.K, modele.distorsion = K, D
                 historique.append(_montage_passe(g))
-                journal(f"{cam.nom}, passe {passe + 1} : {g['images']}/{len(imgs)} images, résidu "
+                journal(f"{cam.nom}, passe {passe + 1} : {g['images']}/{len(hors_crabe(imgs))} images, résidu "
                         f"{g['residu_px_median']:.2f} px | hauteur {g['hauteur']:.1f} mm, inclinaison "
                         f"{g['inclinaison']:.2f}°, roulis {g['roulis']:.2f}°, lacet {g['lacet']:.2f}°, "
                         f"x {g['x_mm']:.1f} mm, y {g['y_mm']:.1f} mm")
@@ -284,7 +372,7 @@ def calibrer(essai, focale="libre", passes=2, amorcage="tags", dossier_optique=C
             sortie["erreurs"][cam.nom] = texte.replace(f"{cam.nom} :", f"{cam.nom} (connecteur {cam.index}) :", 1)
             journal(sortie["erreurs"][cam.nom])
             continue
-        g["images_total"] = len(imgs)
+        g["images_total"] = len(hors_crabe(imgs))
         g["passes"] = historique
         g["ecart_dernieres_passes"] = _ecart_passes(historique[-1], historique[-2]) if len(historique) > 1 else None
         g["amorcage"] = info_amorcage
@@ -314,6 +402,7 @@ def calibrer(essai, focale="libre", passes=2, amorcage="tags", dossier_optique=C
                            "mesures_distance": mesures_d, "mesures_rotation": mesures_r,
                            "facteur_distance": float(np.mean(mesures_d)) if mesures_d else None,
                            "facteur_rotation": float(np.mean(mesures_r)) if mesures_r else None}
+        sortie["roues"].update(mesurer_crabe(meta, vitesses, sortie["cameras"], res))
     return sortie
 
 
@@ -381,6 +470,22 @@ def lignes_roues(c, diametre=None, l=None, suggestions=True):
     if gl:
         lignes.append(f"   (simulation : glissement réglé à {gl[0]:.0%} en avant et {gl[2]:.0%} en rotation, "
                       f"soit des facteurs attendus {1 - gl[0]:.4f} et {1 - gl[2]:.4f})")
+    kc = r.get("facteur_crabe")
+    if not r.get("crabe_prevu"):
+        lignes.append("Crabe : pas mesuré, cet essai a été enregistré avec l'ancienne séquence (sans aller-retour "
+                      "en crabe).")
+    elif kc is None:
+        lignes.append("Crabe : pas mesuré, les caméras n'ont pas vu le robot aux arrêts de l'aller-retour en crabe.")
+    else:
+        lignes.append(f"Crabe : l'Arduino croit avoir fait {r['crabe_gauche_arduino_mm']:.0f} mm vers la gauche puis "
+                      f"{r['crabe_droite_arduino_mm']:.0f} mm vers la droite ; les caméras mesurent {kc:.4f} fois "
+                      f"cette distance ({', '.join(f'{m:.4f}' for m in r['mesures_crabe'])}).")
+        lignes.append(f"   En crabe, le robot dérive de {100 * r['derive_avant_crabe']:+.1f} mm vers l'avant pour "
+                      f"100 mm demandés vers la gauche, et son cap tourne de {r['rotation_crabe_deg']:.1f}° au plus "
+                      "(pour information : le pilotage le rattrape avec les caméras).")
+        if gl:
+            lignes.append(f"   (simulation : glissement réglé à {gl[1]:.0%} en crabe, soit un facteur attendu "
+                          f"{1 - gl[1]:.4f})")
     return lignes
 
 
@@ -416,6 +521,7 @@ def main():
                    calibration={"essai": os.path.normpath(args.essai), "focale": args.focale,
                                 "facteur_distance": r["facteur_distance"],
                                 "facteur_rotation": abs(r["facteur_rotation"]) if r["facteur_rotation"] else None,
+                                "facteur_crabe": r.get("facteur_crabe"),
                                 "details": c["resultats"]})
     print(f"\nÉcrit : {args.sortie}. Vérifie les chiffres, puis remplace config/cameras.json par ce fichier.")
 
