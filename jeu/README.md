@@ -248,6 +248,95 @@ se garer devant notre porte avant qu'il rentre. Les 6 matchs de Jean : 26, 36,
 30, 18, 46 et 36 points, puis 26, 46, 44, 63, 46 et 52. Le détail et les
 essais rejetés sont dans `simulateur/README.md`.
 
+## Temps de calcul (étape 14, 03/12/2026)
+
+Sur le vrai robot, la partie décide dans un fil à part (`Partie.boucle`). Mais
+Python ne fait avancer qu'un fil à la fois : une décision longue ralentit
+aussi la localisation et l'asservissement. L'étape 14 raccourcit les décisions
+**sans en changer une seule**.
+
+Le temps partait dans des répétitions. Dans un match où l'adversaire bloque
+(immobile en (1500, 700)), le planificateur reçoit 262 demandes de chemin,
+dont 75 différentes seulement : `_pourra_sortir` repose à chaque décision les
+mêmes questions sur les mêmes mondes imaginés (98 demandes, 7 différentes).
+
+Trois changements, tous dans `planificateur.py` :
+
+1. **Une recherche déjà faite n'est pas refaite.** `planifier` range chaque
+   réponse sous tout ce dont elle dépend, sans rien arrondir : les pièces du
+   robot (donc la pile portée), les obstacles, l'adversaire quand la recherche
+   en tient compte, le départ, les buts, les marges et les options. Si un seul
+   chiffre change, même de 0,1 mm, la recherche est refaite. La recherche
+   elle-même est dans `_chercher`. `moteur.js` fait pareil (`chercher`). La
+   réserve est vidée quand elle atteint 4000 réponses.
+2. **Les lignes droites sans espoir partent d'un coup.** Les chaînes directes
+   sont essayées de la moins chère à la plus chère, et la première libre
+   gagne : c'est le choix d'avant. Après 4 essais ratés, quand il y a au moins
+   16 chaînes, `_sans_espoir` regarde une pose sur cinq de toutes celles qui
+   restent, en un seul calcul, et écarte celles qui en ont une d'occupée.
+3. **La carte des places libres** (`_colorier`) est calculée pour les 48 caps
+   en un seul calcul, et seulement sur les lignes de la grille que chaque
+   obstacle peut toucher.
+
+Durées sur le PC, branché et au calme, étape 13 puis étape 14, adversaire
+immobile (`python -m scripts.simuler_partie --adversaire X Y 0`) :
+
+| Match simulé | Décision la plus longue | Toutes les décisions du match | Décisions de plus de 0,5 s |
+|---|---|---|---|
+| Adversaire en (1500, 700) | 3,4 s puis **0,5 s** | 14,3 s puis 4,6 s | 5 puis 0 |
+| Le même, 5 mm d'erreur de position | 3,8 s puis **0,6 s** | 26,3 s puis 3,8 s | 9 puis 1 |
+| Adversaire en (1200, 700) | 1,6 s puis 0,8 s | 7,9 s puis 5,1 s | 6 puis 2 |
+| Adversaire en (900, 1300) | 1,9 s puis 1,1 s | 7,5 s puis 3,9 s | 3 puis 1 |
+| Adversaire en (900, 700) | 1,7 s puis 1,3 s | 7,6 s puis 5,3 s | 3 puis 2 |
+| Adversaire en (1200, 1300) | 1,05 s puis 0,98 s | 4,8 s puis 4,1 s | 3 puis 3 |
+| Sans adversaire | 0,18 s puis 0,08 s | 0,5 s puis 0,4 s | 0 puis 0 |
+
+Les pics de 2 à 4 s ont disparu : ils venaient des questions répétées. Ce qui
+reste, autour d'une seconde, ce sont des questions vraiment nouvelles :
+
+- choisir où se placer parmi plusieurs centaines de positions (`_poses`,
+  `_approche`) : 0,2 à 0,6 s dans les décisions les plus longues ;
+- chercher quoi poser par terre pour avancer (`_lacher_pour_avancer`) :
+  environ 1 s et 70 à 90 demandes de chemin, une fois par blocage ;
+- une recherche de chemin jamais vue : 1 ms quand une ligne droite suffit,
+  70 ms quand il faut contourner, 20 ms quand il n'y a pas de chemin (6, 160
+  et 69 ms à l'étape 13).
+
+**Ces durées dépendent de l'état du PC.** Sur batterie presque vide, le même
+calcul est 3 fois plus lent : les 9,8 s notés à l'étape 13 venaient de là
+(PC branché, la même décision prenait 3,4 s). Pour comparer deux versions,
+les mesurer l'une après l'autre, PC branché, sans rien d'autre qui tourne.
+
+**Sur le Pi 5** (mesure du 03/12, version de l'étape 13, commande
+ci-dessous) : 3,9 s pour la décision la plus longue, et 0,18 s sans
+adversaire. Ce PC affiche 3,8 s et 0,18 s : le Pi 5 calcule donc à peu près
+aussi vite que ce PC, et les durées du tableau devraient valoir pour lui.
+L'étape 14 n'y est pas encore mesurée. Pas mesuré non plus pendant un vrai
+match, où les caméras et la localisation tournent en même temps. La commande
+ne fait pas bouger le robot (simulation pure, pas de port série) ; la ligne
+« Durée simulée » donne la décision la plus longue :
+
+```
+[Pi] python3 -m scripts.simuler_partie --adversaire 1500 700 0
+```
+
+Sur le PC, elle affiche 546 ms à l'étape 14 et 3 791 ms à l'étape 13 (elle
+compte tout le pas de calcul, un peu plus que la décision seule du tableau).
+
+Comment savoir que rien n'a changé dans le jeu :
+
+- le banc de 6 tirages (600 matchs, plus les 6 matchs de Jean à chaque
+  tirage) rejoué avec le nouveau `moteur.js` donne 636 matchs identiques à
+  ceux de l'étape 13, un par un ;
+- `python -m simulateur.verifier` : mêmes gestes et mêmes points dans
+  41 matchs sur 41 entre Python et JavaScript ;
+- 582 recherches de chemin enregistrées pendant des matchs de l'étape 13,
+  rejouées avec le nouveau planificateur : 582 réponses identiques, en
+  14,7 s au lieu de 38,8 s ;
+- 160 cartes des places libres identiques case par case ; 28 779 lignes
+  droites, dont 23 422 écartées par `_sans_espoir`, aucune à tort ;
+- 3 tests de plus dans `tests/test_jeu_moteur.py`.
+
 ## Limites connues
 
 - **Le robot s'arrête encore quand l'adversaire vient de notre côté.** Sur le
@@ -321,20 +410,13 @@ essais rejetés sont dans `simulateur/README.md`.
 - **Pierres frôlées** : 4 dans les 102 matchs (2 en prenant une pile, 2 en
   posant). À chaque fois, la position mesurée était fausse de 13 à 22 mm à cet
   instant, plus que les 5 à 10 mm attendus.
-- **Calcul : trop lent pour le Pi tel quel.** Sur le PC, une décision prend
-  moins de 0,15 s quand le robot suit son plan. Quand l'adversaire le bloque,
-  c'est bien plus : mesuré le 03/12, PC au repos, adversaire immobile en
-  (1500, 700), la décision la plus longue prend 9,8 s (2,8 s à l'étape 12),
-  et 4 décisions sur 30 dépassent 2 s. Presque tout ce temps vérifie, pour
-  chaque pose essayée, que le robot pourra ressortir ensuite : une recherche
-  de chemin dans un monde imaginé, 0,2 s chacune, jusqu'à 46 par décision.
-  Chercher quoi poser par terre ajoute 2 à 3,5 s. Autres mesures : 4,8 s en
-  (1200, 700), 4,5 s en (900, 1300), 1 à 3,6 s dans les matchs de Jean. Le
-  simulateur (JavaScript) est 3 fois plus rapide : 2,9 s au plus. Pas mesuré
-  sur le Pi, qui serait 2 à 3 fois plus lent que ce PC : à réduire avant
-  d'y mettre ce code (garder en mémoire les réponses tant que rien ne
-  bouge, écarter d'abord les cas sans issue avec la carte des zones
-  reliées).
+- **Temps de calcul : encore environ 1 s quand l'adversaire bloque.** Sur
+  le PC, après l'étape 14, une décision prend moins de 0,1 s quand le robot
+  suit son plan. Quand l'adversaire le bloque, la plus longue du match prend
+  0,5 à 1,3 s (1 à 3,8 s à l'étape 13). Le Pi 5 calcule à peu près aussi vite
+  que ce PC (3,9 s contre 3,8 s à l'étape 13) ; l'étape 14 n'y est pas encore
+  mesurée, ni aucune version pendant un vrai match. Ce qui reste long et la
+  commande de mesure sont dans « Temps de calcul » plus haut.
 - **Hypothèses à confirmer sur le vrai mécanisme** : 0,6 s pour prendre ou
   poser, 1 s pour le quart de tour de la came, une glissière de linteau qui
   sort de 12 cm.

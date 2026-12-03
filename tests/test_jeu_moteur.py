@@ -188,3 +188,107 @@ def test_verification_rapide_identique_a_la_verification_simple():
         assert pl.troncon_libre(a, b, 30.0, (), 150.0) == lent
         vus[lent] += 1
     assert min(vus.values()) > 30
+
+
+# ------------------------------------------- étape 14 : recherches plus rapides
+def test_recherche_deja_faite_pas_refaite():
+    """La même recherche de chemin, dans le même monde au chiffre près, n'est faite qu'une fois.
+    Dès que quelque chose dont elle dépend change (une pierre, ce que porte le robot,
+    l'adversaire quand il compte), elle est refaite."""
+    m = Monde()
+    pl = Planificateur(m)
+    faites, chercher = [], pl._chercher
+    pl._chercher = lambda *a: faites.append(a[0]) or chercher(*a)
+    depart, but = (1300, 1000, 0), (1700, 500, 0)
+    c1 = pl.planifier(depart, but)
+    info = dict(pl.dernier_calcul)
+    pl.dernier_calcul = {}
+    c2 = pl.planifier(depart, but)
+    assert len(faites) == 1 and info["methode"] == "A*"
+    assert c2 is not c1 and list(c2) == list(c1) and c2.indice == c1.indice and pl.dernier_calcul == info
+    c2.append("ajout")                                       # la copie rendue peut être modifiée sans risque
+    assert list(pl.planifier(depart, but)) == list(c1) and len(faites) == 1
+    # « Aucun chemin » est gardé aussi.
+    sur_une_pile = T.CARRIERES["centre_bas"][:2] + (0.0,)
+    assert pl.planifier(depart, sur_une_pile) is None and pl.planifier(depart, sur_une_pile) is None
+    assert len(faites) == 2 and pl.dernier_calcul["methode"] == "arrivée bloquée"
+    # L'adversaire ne compte que si la recherche en tient compte.
+    m.placer_adversaire(2500, 1500, 0)
+    pl.planifier(depart, but)
+    assert len(faites) == 2
+    pl.planifier(depart, but, marge_adversaire=40)
+    pl.planifier(depart, but, marge_adversaire=40)
+    assert len(faites) == 3
+    m.placer_adversaire(2500.5, 1500, 0)                     # il a bougé d'un demi-millimètre
+    pl.planifier(depart, but, marge_adversaire=40)
+    assert len(faites) == 4
+    # Une pierre a bougé d'un dixième de millimètre.
+    m.pierres[0].x += 0.1
+    m.change()
+    pl.planifier(depart, but)
+    assert len(faites) == 5
+    # Le robot porte une pile de plus.
+    m.prendre("droite_avant", [p.id for p in m.carriere("bord_bas_1250")], (1080, 280, 0))
+    pl.planifier(depart, but)
+    pl.planifier(depart, but)
+    assert len(faites) == 6
+
+
+def test_lignes_droites_sans_espoir():
+    """Les lignes droites écartées d'un coup (une pose vérifiée sur cinq) sont toutes
+    refusées aussi par la vérification complète : aucune n'est écartée à tort."""
+    alea = random.Random(5)
+    m = Monde()
+    m.prendre("droite_avant", [p.id for p in m.carriere("bord_bas_1250")], (1080, 280, 0))
+    m.placer_adversaire(1800, 900, 30)
+    pl = Planificateur(m)
+    pl.lire(m, None)
+    prises = ecartees = 0
+    for _ in range(25):
+        a = (alea.uniform(250, 2750), alea.uniform(250, 1750), alea.uniform(0, 360))
+        buts = [(alea.uniform(250, 2750), alea.uniform(250, 1750), alea.choice([a[2], alea.uniform(0, 360)])) for _ in range(8)]
+        chemins = [c for b in buts for c in pl._directs(a, b)]
+        for tol in (None, (10.0, 30.0, 60.0, 0.0)):
+            perdus = pl._sans_espoir(chemins, 30.0, (), 40.0, tol)
+            for ch, perdu in zip(chemins, perdus):
+                libre = pl._chaine_libre(ch, 30.0, (), 40.0, tol)
+                assert not (perdu and libre)
+                prises += not libre
+                ecartees += bool(perdu)
+    assert ecartees > 0.9 * prises > 100
+
+
+def test_carte_des_places_libres_ligne_par_ligne():
+    """La carte calculée d'un coup (tous les caps, les seules lignes utiles) est, à la case
+    près, celle du calcul écrit ligne par ligne dans simulateur/moteur.js (colorier)."""
+    m = Monde()
+    m.prendre("droite_avant", [p.id for p in m.carriere("bord_bas_1250")], (1080, 280, 0))
+    pl = Planificateur(m)
+    parts = m.empreinte_robot()
+    obstacles = [r.gonfle(45.0) for r, _ in m.obstacles()][:5] + [Rect(1900, 1200, 300, 300, 37.0), Rect(40, 60, 320, 110, 90.0)]
+    carte = pl._colorier(parts, obstacles, bords=False)
+    res, contour = pl.res, 0.5 * pl.res
+    for k in range(pl.nk):
+        attendu = [[True] * pl.nx for _ in range(pl.ny)]
+        for o in obstacles:
+            for f in (p.place((0.0, 0.0, k * pl.pas)) for p in parts):
+                cf, sf = math.cos(f.cap * math.pi / 180), math.sin(f.cap * math.pi / 180)
+                co, so = math.cos(o.cap * math.pi / 180), math.sin(o.cap * math.pi / 180)
+                cr, sr, la, lb, oa, ob = abs(cf * co + sf * so), abs(cf * so - sf * co), f.long / 2, f.larg / 2, o.long / 2, o.larg / 2
+                axes = ((cf, sf, la + oa * cr + ob * sr), (-sf, cf, lb + oa * sr + ob * cr),
+                        (co, so, oa + la * cr + lb * sr), (-so, co, ob + la * sr + lb * cr))
+                x0, y0, R = o.cx - f.cx, o.cy - f.cy, math.hypot(la, lb) + math.hypot(oa, ob) + contour
+                for i in range(max(0, math.ceil((y0 - R) / res)), min(pl.ny - 1, math.floor((y0 + R) / res)) + 1):
+                    xa, xb = -1e9, 1e9
+                    for ax, ay, r0 in axes:
+                        r, b = r0 + contour, (i * res - y0) * ay
+                        if abs(ax) < 1e-9:
+                            if abs(b) > r:
+                                xb = -1e9
+                            continue
+                        u, w = (-r - b) / ax, (r - b) / ax
+                        xa, xb = max(xa, min(u, w)), min(xb, max(u, w))
+                    for j in range(max(0, math.ceil((x0 + xa) / res)), min(pl.nx - 1, math.floor((x0 + xb) / res)) + 1):
+                        attendu[i][j] = False
+        assert carte[k].tolist() == attendu, f"cap {k * pl.pas}"
+    assert 0.05 < 1 - carte.mean() < 0.6
