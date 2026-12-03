@@ -91,6 +91,15 @@ MARGE_ETROITE = 10.0           # mm : écart aux pierres dans un passage étroit
 ADV_FIXE_S = 2.0               # adversaire immobile depuis ce temps : obstacle durable
 PATIENCE_S = 5.0               # sans rien d'autre de possible : accepter une action qui fait perdre des points
 PATIENCE_PERTE_S = 12.0        # ... et une pose qui en coûte plus qu'elle n'en rapporte (le plan a ~10 s d'avance)
+# Règle de Jean : après 7 s sans rien pouvoir faire, le robot a le droit de poser par terre ce qui l'empêche
+# d'avancer (une pile de mur qui le rend trop large pour passer, une pierre restée sur la came qui empêche de
+# la recharger). Jusqu'à 2 actions sans point (prendre, tourner la came) avant la pose que cela permet. Il
+# lâche sur place, ou après une glissade en ligne droite de 10 à 30 cm s'il n'a pas la place là où il est.
+T_BLOQUE_S = 7.0
+SUITE_BLOQUE = 2
+LACHERS = (("gauche_avant",), ("gauche_arriere",), ("droite_avant",), ("droite_arriere",), ("avant",), ("arriere",))   # pour avancer : un emplacement à la fois
+GLISSADES = ((0.0, 0.0),) + tuple((x * d, y * d) for d in (100.0, 200.0, 300.0) for x, y in (
+    (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)))
 ECARTS_MM = (160.0, 110.0, 70.0, 40.0)   # pas essayés pour s'écarter d'un adversaire collé
 FIN_PROCHE_S = 25.0            # en dessous, le robot qui n'a rien à faire rentre sans attendre
 # Chargé, le robot ne peut pas rentrer : il pose par terre ce qui gêne, au dernier moment.
@@ -224,6 +233,8 @@ class Partie:
         self.deleste = False               # le robot a posé des pierres par terre pour rentrer : il ne fait plus que rentrer
         self.deleste_a = None              # instant où il faudra lâcher (cherché trop tôt)
         self.deleste_vu = None             # situation (sig) où rien n'était possible : inutile de recalculer
+        self.lache_vu = None               # situation (sig) où poser par terre ne débloquait rien
+        self.blanc = False                 # décision rejouée à blanc (_avancerait) : _essayer ne lance rien
         if hasattr(self, "monde"):
             self.monde.adversaire_prevu = None
 
@@ -550,7 +561,7 @@ class Partie:
         if pil is None or len(m.portees("avant")) < 3 or any(not m.emplacement_vide(e) for e in COTES):
             return None
         tour = next((b for b in self.nominal if b.type == "poser" and b.emplacement == "avant" and b.cible != "P"
-                     and self._faisable(m, b)), None)
+                     and b.pierre == "centre" and self._faisable(m, b)), None)
         poses = self._poses(m, tour) if tour is not None else []
         if not poses:
             return pil
@@ -764,6 +775,9 @@ class Partie:
             self.t_rien, self.devie = None, False
             return
         att = self._attendu(t)
+        # Bloqué : depuis 7 s rien de vrai n'est possible (se rapprocher ou rentrer attendre ne comptent pas).
+        # La patience reste la même (5 s, 12 s) : bloqué, le robot a seulement en plus le droit de lâcher.
+        bloque = adv is not None and self.t_rien is not None and t - self.t_rien > T_BLOQUE_S
         patient, tres_patient = att > PATIENCE_S, att > PATIENCE_PERTE_S
         calcule = {}
 
@@ -803,8 +817,12 @@ class Partie:
 
         # Tant que le robot n'a jamais quitté le plan prévu, son ordre est le bon : inutile de le vérifier.
         # (Les piliers sans la pierre du linteau à bord : toujours vérifié, ils ferment la porte pour 2 points.)
+        # (De même une pierre des bouts de la came sur une tour, la pierre du linteau étant à bord : elle est
+        # pour la porte.)
+        bout = (a is not None and a.type == "poser" and a.emplacement == "avant" and a.cible != "P"
+                and a.pierre in ("gauche", "droite") and not m.emplacement_vide("arriere"))
         verifier = a is not None and a.type == "poser" and a is not prio and (
-            self.deja_devie or (a.pierre == "piliers" and m.emplacement_vide("arriere")))
+            self.deja_devie or bout or (a.pierre == "piliers" and m.emplacement_vide("arriere")))
         temps = a is None or a.type != "prendre" or self.reste(t) > T_GESTE + T_POSE * (len(m.portees()) / 3 + 1)
 
         # Ce qu'une pose coûterait : ce que _choix a vu (une zone condamnée pour ce qui est à bord), et ce
@@ -861,12 +879,30 @@ class Partie:
                                 key=lambda x: -(x["gain"] - x["perte"]))
                 # Une pose qui ferait perdre à la suite du plan plus qu'elle ne rapporte (une tour du fond
                 # condamnée, c'est aussi la porte perdue) : seulement après 12 s, la moins chère d'abord.
-                poses = [x for x in liste() + autres[:6] if x["a"].type == "poser"]
-                if tres_patient:
-                    poses = [x for _, _, x in sorted(((-(x["gain"] - pl(x)), i, x) for i, x in enumerate(poses)),
-                                                     key=lambda e: e[:2])]
-                else:
-                    poses = [x for x in poses if x["gain"] >= pl(x)]
+                toutes = [x for x in liste() + autres[:6] if x["a"].type == "poser"]
+
+                def dure():
+                    return [x for _, _, x in sorted(((-(x["gain"] - pl(x)), i, x) for i, x in enumerate(toutes)),
+                                                    key=lambda e: e[:2])]
+
+                poses = dure() if tres_patient else [x for x in toutes if x["gain"] >= pl(x)]
+                # Bloqué depuis 7 s : avant de poser « quand même », voir si poser une pile par terre laisserait
+                # plus de points à marquer (une pose qui enferme le robot dans la cour avec ses autres piles
+                # vaut moins). Seulement quand l'adversaire est garé : s'il roule, le passage peut se rouvrir.
+                # La pose comparée est la première possible, y compris celle qui coûte au plan et que le robot
+                # ne ferait qu'après 12 s : vu au banc, une pile de mur lâchée à 7 s alors qu'elle se posait à 12 s.
+                if bloque and immobile and self.adv_fixe and not self.deleste and self.lache_vu != sig:
+                    v_p = -1
+                    self.blanc = True
+                    try:
+                        vues = poses if tres_patient else poses + [x for x in dure() if not any(x is y for y in poses)]
+                        x = next((x for x in vues if self._essayer(t, dep, m, x["a"])), None)
+                        if x is not None:
+                            v_p = x["gain"] + x.get("apres", 0)
+                    finally:
+                        self.blanc = False
+                    if self._lacher_pour_avancer(t, dep, m, sig, v_p):
+                        return
                 for x in poses:
                     if self._essayer(t, dep, m, x["a"]):
                         self.note("rien d'autre à faire : je pose quand même ce que je peux", t)
@@ -961,6 +997,8 @@ class Partie:
         instants = [x for x in instants if x > t + 0.4]
         if self.deleste_a is not None and self.deleste_a > t:
             instants.append(max(self.deleste_a, t + 0.4) + 0.1)
+        if self.t_rien is not None and self.t_rien + T_BLOQUE_S + 0.1 > t + 0.4:
+            instants.append(self.t_rien + T_BLOQUE_S + 0.1)
         return min([t + 5.0] + instants)
 
     def _attendu(self, t):
@@ -1092,15 +1130,15 @@ class Partie:
         ordre = [x[3] for x in sorted(((combien(s), len(s), i, s) for i, s in enumerate(suites)), key=lambda x: x[:3])]
         v = max(50.0, 0.5 * self._vmax())
         for s in ordre:
-            w, pos, premier = m.copie(), D, None
+            w, pos, premier = m, D, None
             for g in s:
-                r = self._lacher(w, pos, g)
+                r = self._ou_lacher(w, pos, g, False)
                 if r is None:
                     premier = None
                     break
                 if premier is None:
                     premier = r
-                pos = r["Q"]
+                w, pos = r["w"], r["Q"]
             chemin = self._rentrerait(w, pos) if premier is not None else None
             if chemin is None:
                 continue
@@ -1119,27 +1157,173 @@ class Partie:
                 self.plan = {"type": "delester", "empls": list(s[0]), "u": premier["u"], "d": premier["d"]}
                 self.marge_adv_plan, self.t_retour = None, -9.0
                 self.note(f"chargé, je ne peux pas rentrer : je pose par terre {quoi} ({n} pierre{'s' if n > 1 else ''})", t)
-                self._partir(t, dep, [D], None, (), m)
+                self._partir(t, dep, [D], None if premier["P"] is D else premier["P"], (), m)
             return True
         self.deleste_vu = sig
         return fin(False)
 
-    def _lacher(self, w, pos, g):
+    def _lacher_pour_avancer(self, t, dep, m, sig, mieux_que=-1):
+        """Bloqué depuis 7 s : le plus petit lot de pierres à poser par terre
+        pour qu'une pose redevienne possible (tout de suite, ou après une prise
+        ou un quart de tour). Le robot ne lâche rien si cela ne débloque rien,
+        ni si la pose encore possible (`mieux_que` : ses points et ce qui
+        resterait à marquer après) vaut autant. Un emplacement à la fois :
+        après le premier, la question est reposée."""
+        D = dep["pose"]
+        if self.lache_vu == sig:
+            return False
+        G = [g for g in LACHERS if not m.emplacement_vide(g[0])]
+        lots, ose = [], not self._rentre_vide(m, D)
+
+        def ajouter(s, reste):
+            if s:
+                lots.append(s)
+            for i, g in enumerate(reste):
+                ajouter(s + [g], reste[i + 1:])
+
+        ajouter([], G)
+
+        def combien(s):
+            return sum(len(m.portees(e)) for g in s for e in g)
+
+        ordre = [x[3] for x in sorted(((combien(s), len(s), i, s) for i, s in enumerate(lots)), key=lambda x: x[:3])]
+        for s in ordre:
+            w, pos, premier = m, D, None
+            for g in s:
+                r = self._ou_lacher(w, pos, g)
+                if r is None:
+                    premier = None
+                    break
+                if premier is None:
+                    premier = r
+                w, pos = r["w"], r["Q"]
+            # Ce lâcher doit laisser plus à marquer que la pose encore possible, et permettre vraiment une pose ensuite.
+            if premier is None or (mieux_que >= 0 and self._potentiel(w) <= mieux_que) \
+                    or not self._avancerait(t + T_LACHER_S * len(s), w, pos, SUITE_BLOQUE, m, ose):
+                continue
+            quoi, n = " et ".join(NOM_EMPLACEMENT[e] for e in s[0]), len(premier["ids"])
+            self._lire(m)
+            with self.verrou:
+                if self.etat != "en_cours" or self.phase != "calcul":
+                    return True
+                self._lancer(Action("delester", titre=f"Bloqué : je pose par terre {quoi}"))
+                self.plan = {"type": "delester", "empls": list(s[0]), "u": premier["u"], "d": premier["d"], "avance": True}
+                self.marge_adv_plan = None
+                self.note(f"bloqué depuis {T_BLOQUE_S:.0f} s : je pose par terre {quoi} ({n} pierre{'s' if n > 1 else ''}) "
+                          f"pour pouvoir avancer", t)
+                self._partir(t, dep, [D], None if premier["P"] is D else premier["P"], (), m)
+            return True
+        self._lire(m)
+        self.lache_vu = sig
+        return False
+
+    def _rentre_vide(self, m, pos):
+        """Vide, le robot pourrait-il rentrer d'ici ? Comme _pourra_rentrer :
+        la question ne se pose que quand l'adversaire est garé à moins de
+        900 mm de notre porte. Si oui, il ne lâche rien pour une pose qui
+        l'enfermerait dehors (vu au banc : 8 points de mur gagnés, les 10 du
+        retour perdus). Si non, il n'a plus rien à perdre de ce côté."""
+        adv, porte = m.adversaire, T.murs(m.couleur)["P"]
+        if (adv is None or not self.adv_fixe or math.hypot(adv.cx - porte.cx, adv.cy - porte.cy) > 900.0
+                or self._chez_soi(pos)):
+            return True
+        m2 = m.copie()
+        for q in m2.portees():
+            q.etat = "ailleurs"
+        m2.change()
+        buts = [x["Q"] for x in self._poses(m2, _retour())]
+        return bool(buts) and self._planifier(m2, pos, buts, m.marges["arret_adversaire"] + 2.0) is not None
+
+    def _ou_lacher(self, m, pos, g, avance=True):
+        """Où lâcher ce groupe : sur place, sinon après une glissade en ligne
+        droite de 10 à 30 cm, sans tourner. Dict w, P, u, d, Q, ids : le monde
+        après le lâcher, l'endroit du lâcher, l'écart ensuite. None si nulle
+        part."""
+        arret = m.marges["arret_adversaire"] if m.adversaire is not None else None
+        for dx, dy in GLISSADES:
+            P = pos
+            if dx or dy:
+                x, y = vers_table(pos, dx, dy)
+                P = (x, y, pos[2])
+                self._lire(m)
+                if m.collisions(P, MARGE_ETROITE, (), None) or not self.planif.troncon(pos, P, MARGE_ETROITE, (), arret):
+                    continue
+            w = m.copie()
+            r = self._lacher(w, P, g, avance)
+            if r is not None:
+                return dict(r, w=w, P=P)
+        return None
+
+    def _avancerait(self, t, w, pos, n, m0, ose):
+        """Dans ce monde imaginé, de là, le robot pourrait-il poser quelque
+        chose (l'adversaire restant où il est) ? Tout de suite, ou après au
+        plus `n` actions sans point (une prise, un quart de tour de la came).
+        C'est la vraie décision qui est rejouée à blanc : mêmes places, mêmes
+        marges, mêmes vérifications. (`m0` : le monde à relire ensuite ;
+        `ose` : une pose après laquelle il ne pourrait plus rentrer compte
+        aussi.)"""
+        garde = (self.a_plan, self.ose, self.blanc)
+        self.a_plan, self.ose, self.blanc = None, ose, True
+        try:
+            if not self._poses(w, _retour()):            # des pierres lâchées qui boucheraient la salle du trône
+                return False
+            dep = {"pose": pos, "prefixe": [pos], "excl": []}
+            tous = [x for x in self._choix(t, pos, w) if x["gain"] > 0]
+            for x in tous:
+                if x["a"].type == "poser" and self._essayer(t, dep, w, x["a"]):
+                    return True
+            if n <= 0:
+                return False
+            k = 0
+            for x in tous:
+                if x["a"].type == "poser":
+                    continue
+                k += 1
+                if k > 3:
+                    break
+                o = self._essayer(t, dep, w, x["a"])
+                if not o:
+                    continue
+                w2, ici, tourne = w.copie(), o.get("R") or o["Q"], x["a"].type == "basculer"
+                if tourne:
+                    w2.basculer(x["a"].emplacement)
+                else:
+                    w2.prendre(x["a"].emplacement, o["ids"], o["P"])
+                d = math.hypot(ici[0] - pos[0], ici[1] - pos[1]) / (0.55 * self._vmax()) + (T_BASCULE_S if tourne else T_GESTE)
+                if self._avancerait(t + d, w2, ici, n - 1, w, ose):
+                    return True
+            return False
+        finally:
+            self.a_plan, self.ose, self.blanc = garde
+            self._lire(m0)
+
+    def _lacher(self, w, pos, g, avance=False):
         """Dans ce monde, le robot en `pos` lâche ces emplacements puis s'en
         écarte (de côté pour une pile de mur, en arrière pour la came) : dict
         u, d, Q, ids. None si une pierre lâchée ferait baisser le score (tombée
         dans une zone déjà construite, elle peut défaire une porte), ou s'il ne
-        peut pas s'écarter."""
-        s0, ids = w.score(None)["construction"], []
+        peut pas s'écarter. `avance` (lâcher pour avancer, pas pour rentrer) :
+        les pierres ne doivent prendre aucune zone encore libre (la porte, une
+        tour), ni tomber dans la salle du trône (le robot ne pourrait plus y
+        rentrer en entier)."""
+        s0, ids = w.score(None), []
         for e in g:
             ids.extend(w.poser(e, pos))
-        if w.score(None)["construction"] < s0:
+        s1 = w.score(None)
+        if s1["construction"] < s0["construction"]:
             return None
+        if avance:
+            if any(z not in s0["occupees"] for z in s1["occupees"]):
+                return None
+            x0, y0, x1, y1 = T.salle_du_trone(w.couleur)
+            sa = Rect((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, 0.0)
+            if any(p.id in ids and chevauchent(p.rect(), sa, 0.0) for p in w.pierres):
+                return None
         ux, uy = w.emplacements[g[0]]["degagement"]
         d0 = w.marges["approche_face"] if ux != 0 else w.marges["approche"]
         arret = w.marges["arret_adversaire"] if w.adversaire is not None else None
         self._lire(w)
-        for f in ((1.0, 0.75, 0.5, 0.25) if ux != 0 else (1.0, 0.75, 0.5)):
+        for f in ((1.0, 0.75, 0.5, 0.25) if ux != 0 or avance else (1.0, 0.75, 0.5)):
             x, y = vers_table(pos, ux * d0 * f, uy * d0 * f)
             Q = (x, y, pos[2])
             if not w.collisions(Q, MARGE_ETROITE, (), None) and self.planif.troncon(pos, Q, 0.0, ids, arret):
@@ -1235,12 +1419,18 @@ class Partie:
                 if m.emplacement_vide(e):
                     prendre(e, 8, T_GESTE, [(zones_mur[z].cx, zones_mur[z].cy) for z in murs_sans_porte])
         # Carrières que le plan prévu compte encore prendre : on n'y touche pas pour autre chose.
+        # (La prise que le plan prévoit lui-même, au même emplacement, reste proposée : quand le robot est bloqué
+        # avant la fin du 1er voyage, il peut commencer le 2e par là.)
         reservees = {a.cible for a in self.nominal if a.type == "prendre"}
+
+        def reservee(x):
+            return x.cible in reservees and not any(
+                b.type == "prendre" and b.emplacement == x.emplacement and b.cible == x.cible for b in self.nominal)
 
         def sauf(faire):
             n0 = len(out)
             faire()
-            out[n0:] = [x for x in out[n0:] if x["a"].cible not in reservees]
+            out[n0:] = [x for x in out[n0:] if not reservee(x["a"])]
 
         centre_porte = (zones_mur["P"].cx, zones_mur["P"].cy)
         # Came vide : une pile pour les tours libres, et pour les piliers si la porte reste à faire.
@@ -1264,14 +1454,25 @@ class Partie:
             else:
                 prendre("arriere", 10, 2 * T_POSE, [centre_porte])
             linteau_possible = len(out) > n0
-            out[n0:] = [x for x in out[n0:] if x["a"].cible not in reservees]
+            out[n0:] = [x for x in out[n0:] if not reservee(x["a"])]
         # Ce que chaque pose ferait perdre. Après cette pose : si plus rien de ce qui reste à bord ne peut être
         # posé, c'est une impasse.
         table = _ApresPose(self, m, [(m2, x["a"].emplacement, ids) for x, m2, _, ids in candidats]) if candidats else None
         for k, (x, m2, duree, _) in enumerate(candidats):
             apres = 0 if self._impasse(m2) else self._potentiel(m2, table, k)
-            x["perte"] = max(0, min(avant, plafond(reste)) - x["gain"] - min(apres, plafond(reste - duree)))
+            x["apres"] = min(apres, plafond(reste - duree))
+            x["perte"] = max(0, min(avant, plafond(reste)) - x["gain"] - x["apres"])
             x["taux"] = (x["gain"] - x["perte"]) / duree
+        # Avec la pierre du linteau à bord, les 2 pierres des bouts de la came sont les piliers : en poser une
+        # sur une tour (6 points), c'est perdre la porte (23). Vu chez Jean : le linteau pris, puis 2 tours, et
+        # plus de porte.
+        if (porte == "piliers" and linteau_a_bord and pierre_came(came, "gauche") is not None
+                and pierre_came(came, "droite") is not None):
+            for x in out:
+                if (x["a"].type == "poser" and x["a"].emplacement == "avant" and x["a"].cible != "P"
+                        and x["a"].pierre in ("gauche", "droite") and x["perte"] < 21):
+                    x["taux"] -= (21 - x["perte"]) / x["T"]
+                    x["perte"] = 21
         # Les piliers sans la pierre du linteau ferment le château pour 2 points : tant qu'il reste le temps
         # d'aller la chercher (dans n'importe quelle carrière, celle du plan comprise), ils coûtent les 21 points
         # du linteau.
@@ -1609,10 +1810,21 @@ class Partie:
             return None
         return self._approche(m, a, P, ex)
 
-    def _approche(self, m, a, P, ex):
+    def _autre_approche(self, m, a, o):
+        """La même place, abordée d'un autre point d'approche dont la dernière
+        ligne droite ne frôle pas l'adversaire. None s'il n'y en a pas. (Pas
+        pour les piliers abordés de dehors : leur entrée est fixe.)"""
+        if a.type not in ("prendre", "poser") or o.get("R") is not None or o["Q"] == o["P"]:
+            return None
+        Q = self._approche(m, a, o["P"], o["ex"], m.marges["arret_adversaire"])
+        return None if Q is None else dict(o, Q=Q)
+
+    def _approche(self, m, a, P, ex, arret=None):
         """Début de la dernière ligne droite. De côté (piles de mur) : 100 mm
         suffisent. De face (came, linteau) : 200 mm, car les pierres voisines
-        de la came glissent le long de celle qu'on pose (110 mm de profondeur)."""
+        de la came glissent le long de celle qu'on pose (110 mm de profondeur).
+        `arret` : la ligne droite doit aussi rester à cette distance de
+        l'adversaire."""
         if a.type not in ("prendre", "poser"):
             return P
         ux, uy = m.emplacements[a.emplacement]["degagement"]
@@ -1625,8 +1837,11 @@ class Partie:
             # Pour poser : la pile qu'il pose peut toucher ses voisines (les zones se touchent), mais le
             # corps du robot garde 10 mm avec les pierres déjà sur la table : sa position n'est connue
             # qu'à 5 ou 10 mm près.
-            if (self.planif.pose_libre(Q, m.marges["planification"]) and self.planif.troncon(Q, P, 0.0, ex)
-                    and (a.type != "poser" or m.corps_libre(Q, P, MARGE_ETROITE, ex))):
+            if not self.planif.pose_libre(Q, m.marges["planification"]):
+                continue
+            if arret is not None and not self.planif.troncon(Q, P, 0.0, ex, arret):
+                continue
+            if self.planif.troncon(Q, P, 0.0, ex) and (a.type != "poser" or m.corps_libre(Q, P, MARGE_ETROITE, ex)):
                 return Q
         return None
 
@@ -1761,13 +1976,25 @@ class Partie:
         ici = min(distance_rects(r, adv) for r in m.empreinte(pose)) if adv is not None else 0.0
         # Tant que le robot suit le plan prévu, ses poses sont les bonnes : inutile de vérifier qu'il en ressort.
         sortie, refus = a.type == "poser" and (self.deja_devie or self.a_plan is not a), []
+        # Le point d'approche a été choisi sans regarder l'adversaire. S'il passe trop près de lui, la même
+        # place s'aborde peut-être d'un peu plus près ou d'un peu plus loin (vu chez Jean : un recul de 10 cm
+        # qui passait à 2 cm de l'adversaire garé, et le mur jamais posé ; à 7,5 cm il passait).
+        # (Seulement quand il est garé : s'il roule encore, s'approcher de lui par un autre côté finit en contact.)
+        ok_adv = ok
+        if adv is not None:
+            self._lire(m)
+            ok_adv = []
+            for o in ok:
+                if not self.planif.troncon(o["Q"], o["P"], 0.0, o["ex"], ma["arret_adversaire"]):
+                    o = self._autre_approche(m, a, o) if self.adv_fixe else None
+                if o is not None:
+                    ok_adv.append(o)
         for g in ((ma["adversaire"], ma["arret_adversaire"] + 2.0) if adv is not None else (None,)):
             marge = None if g is None else min(g, max(ma["arret_adversaire"], ici - 10.0))
             self._lire(m)
             # Le geste lui-même (dernière ligne droite) ne doit pas frôler l'adversaire.
             bons = ok if marge is None else [
-                o for o in ok if self.planif.troncon(o["Q"], o["P"], 0.0, o["ex"], ma["arret_adversaire"])
-                and not (a.type == "prendre" and self._pile_genee(m, o["ids"]))]
+                o for o in ok_adv if not (a.type == "prendre" and self._pile_genee(m, o["ids"]))]
             bons = [o for o in bons if not any(o is x for x in refus)]
             while bons and len(refus) < 3:
                 chemin, etroit, d = None, False, dep
@@ -1796,6 +2023,8 @@ class Partie:
                     continue
                 if verif is not None and not verif(list(d["prefixe"]) + list(chemin) + [o["P"]]):
                     return False
+                if self.blanc:
+                    return o                             # décision rejouée à blanc : rien n'est lancé
                 with self.verrou:
                     if self.etat != "en_cours" or self.phase != "calcul":
                         return True                      # pause ou STOP pendant le calcul : on ne lance rien
@@ -2053,7 +2282,10 @@ class Partie:
                 (ux, uy), d = self.plan["u"], self.plan["d"]
                 qx, qy = vers_table(pose, ux * d, uy * d)
                 self.recul = {"Q": (qx, qy, pose[2]), "u": (ux, uy), "excl": sorted(self.exclusions), "libre": False}
-                self.deleste = True
+                if self.plan.get("avance"):
+                    self.lache_vu = None                 # posé pour avancer : la partie continue
+                else:
+                    self.deleste = True
                 self.phase, self.t_action = "action", t + T_ACTION_S
                 return
             # Arrivé à sa place mais pas encore arrêté (position vue en avance sur la vraie : il freine

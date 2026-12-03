@@ -42,7 +42,8 @@ et on compare niveau par niveau avec la version d'avant.
 Dans tous les matchs : 600 mm/s, 100 s, position mesurée à 5 mm près.
 L'adversaire roule tout droit, sans regarder. Ses ordres sont tirés au sort par
 le banc avec des graines fixes : ils sont les mêmes pour toutes les versions du
-robot. Les 3 matchs de Jean (`retours/`) sont rejoués à la suite, hors total.
+robot. Les matchs de Jean (`retours/`, 6 depuis le 03/12/2026) sont rejoués à
+la suite, hors total.
 
 [PC] Jouer les 100 matchs avec le code actuel et garder le résultat sous un nom
 (une dizaine de minutes) :
@@ -293,6 +294,157 @@ simulateur : avec une accélération de 480 mm/s² au lieu de 400, il durerait
 deux, 84,3 s. Ce sont des réglages du vrai robot : à essayer sur la table
 avant de les mettre dans le programme.
 
+### Étape 12 puis étape 13 (03/12/2026)
+
+Demande de Jean, à partir de 4 matchs joués dans le simulateur : le robot dit
+« aucune action possible : j'attends que l'adversaire bouge » alors qu'il a la
+place de faire autre chose. Ses règles : « au pire après 7 secondes en restant
+bloqué t'as le droit de lâcher ce que tu portes pour avancer » ; « pourquoi tu
+ne prends jamais le tas de pierre au milieu haut, c'est pas interdit ».
+
+Chaque essai a joué les 600 matchs (6 tirages) et a été comparé match par
+match à l'étape 12. Résultat de ce qui est gardé :
+
+| Niveau | Points | À l'arrêt, dehors | À l'arrêt, à la maison | Coincé (sur 100) | Rentré (sur 100) |
+|---|---|---|---|---|---|
+| 1. reste chez lui | 89,0 puis 89,0 | 0,0 s puis 0,0 s | 0,0 s puis 0,0 s | 0 puis 0 | 100 puis 100 |
+| 2. s'avance jusqu'au milieu | 87,0 puis 87,0 | 0,4 s puis 0,4 s | 0,0 s puis 0,0 s | 2 puis 2 | 98 puis 98 |
+| 3. traverse toute la table | 56,4 puis **57,4** | 10,9 s puis **8,7 s** | 1,9 s puis 2,6 s | 29 puis **24** | 81 puis 85 |
+| 4. vient nous gêner | 53,8 puis 53,8 | 17,0 s puis 17,0 s | 4,8 s puis 4,0 s | 53 puis 51 | 78 puis **68** |
+| 5. se gare dans notre zone | 37,6 puis **39,6** | 35,3 s puis **31,3 s** | 4,0 s puis 5,3 s | 88 puis **78** | 49 puis 46 |
+| **Les 600 matchs** | 64,8 puis **65,4** | 12,7 s puis **11,5 s** | 2,1 s puis 2,4 s | 34 puis **31** | 81 puis 80 |
+
+Écart sur les 600 matchs comparés un à un : points + 0,6 ± 0,2 ; arrêt
+dehors − 1,2 ± 0,3 s ; arrêt à la maison + 0,2 ± 0,1 s ; matchs coincés
+− 3,3 ± 1,0 sur 100 ; matchs rentrés − 1,7 ± 1,0 sur 100. 53 matchs font
+mieux, 523 pareil, 24 moins bien. Les 6 tirages vont dans le même sens :
+64,7 puis 65,1 ; 64,5 puis 65,2 ; 64,9 puis 65,2 ; 64,8 puis 65,3 ; 64,4 puis
+65,5 ; 65,2 puis 65,9.
+
+- **Moins d'attente : oui, aux niveaux 3 et 5.** 1,2 s d'arrêt de moins par
+  match hors de la salle du trône, 3 matchs coincés de moins sur 100. Au
+  niveau 5 : 4 s de moins, et 78 matchs coincés sur 100 au lieu de 88.
+- **Plus de points : + 0,6**, aux niveaux 3 et 5 (+ 1,0 et + 2,0).
+- **Le niveau 4 ne gagne rien, et le robot y rentre moins souvent** : 78 puis
+  68 matchs rentrés sur 100. Sur l'ensemble, l'écart des retours
+  (− 1,7 ± 1,0) est sous le seuil de 2 fois son incertitude, mais au
+  niveau 4 il est net. Voir « pas réglé ».
+- **Moins de chocs**, pour 100 matchs : notre robot touche l'adversaire
+  15,5 fois puis 13,3 ; chocs en roulant 69 puis 67 ; il nous percute à
+  l'arrêt 89 fois puis 85.
+
+Les matchs de Jean, rejoués jusqu'à 100 s avec leurs réglages (les ordres de
+l'adversaire restent ceux du rapport) :
+
+| Match | Étape 12 | Étape 13 | Ce qui change |
+|---|---|---|---|
+| 02/12, match 1 | 26 points, rentré | 26 points, rentré | rien |
+| 02/12, match 2 | 36 points, pas rentré | 46 points, rentré | les mêmes zones (D2, B2, B1, T2, T4), et il rentre |
+| 02/12, match 3 | 30 points, pas rentré | 44 points, pas rentré | le mur D2 et la tour T2 en plus |
+| 03/12, rapport à 73 s | 18 points, rentré | 63 points, rentré | à 39,5 s, bloqué, il pose par terre la pile arrière droite ; puis le mur D2, le mur du fond B1, la pierre du linteau prise au bord bas, la tour T4, les piliers et le linteau ; rentré à 89 s |
+| 03/12, rapport à 83 s | 46 points, rentré | 46 points, rentré | rien : voir « pas réglé » |
+| 03/12, rapport à 100 s | 36 points, pas rentré | 52 points, rentré | la tour T4 en plus, et il rentre ; toujours ni mur D2 ni porte |
+
+Le rapport à 59 s est arrivé sans ses données : il n'a pas pu être rejoué.
+Le vérificateur rejoue ces 6 matchs sans erreur de position : 26, 46, 44, 26,
+46 et 48 points. Le match à 73 s tient donc à peu de chose : 63 points avec
+les réglages de Jean (erreur de position de 5 mm), 26 sans erreur.
+
+Ce qui est gardé :
+
+1. **Bloqué depuis 7 s, le robot pose par terre ce qui l'empêche d'avancer.**
+   Rien de possible depuis 7 s, l'adversaire garé (immobile depuis 2 s), le
+   robot à l'arrêt : il cherche le plus petit lot de pierres à lâcher (un
+   emplacement, puis deux, puis trois) pour qu'une pose redevienne possible,
+   tout de suite ou après 2 actions au plus (une prise, un quart de tour de
+   la came). La vraie décision est rejouée à blanc dans le monde d'après le
+   lâcher : mêmes places, mêmes marges. S'il n'a pas la place de lâcher là où
+   il est, il glisse de 10 à 30 cm en ligne droite. Après le lâcher, le match
+   continue normalement.
+2. **Ce qu'il ne lâche pas.** Rien dans une zone encore libre (la porte, une
+   tour), rien dans la salle du trône. Rien si une pose reste possible et
+   laisse autant de points à marquer, y compris la pose que le robot ne
+   ferait qu'après 12 s parce qu'elle coûte au plan. Rien pour une pose qui
+   l'enfermerait dehors, tant que vide il pourrait encore rentrer.
+3. **Un autre point d'approche près d'un adversaire garé.** Le point d'où le
+   robot aborde une place était choisi sans regarder l'adversaire. Si la
+   dernière ligne droite passe à moins de 3 cm de lui, la même place s'aborde
+   de plus près ou de plus loin. Chez Jean : un recul de 10 cm passait à 2 cm
+   de l'adversaire, le mur n'était jamais posé ; à 7,5 cm il passe.
+4. **Le tas du milieu.** La carrière du centre était gardée pour le second
+   voyage. La prise que le plan y prévoit reste maintenant proposée à tout
+   moment : bloqué, le robot peut commencer le second voyage par là, quitte à
+   vider sa came par terre pour la recharger.
+5. **Les pierres des bouts de la came sont pour la porte.** Pierre du linteau
+   à bord, en poser une sur une tour (6 points) compte comme une perte de
+   21 points. Chez Jean : le linteau pris, puis 2 tours posées, et plus de
+   porte.
+6. **Poser par terre pour rentrer, à la fin du match :** la même glissade de
+   10 à 30 cm quand il n'a pas la place là où il est.
+
+Ce que chaque essai a donné (600 matchs contre l'étape 12, sauf mention) :
+
+| Essai | Points | À l'arrêt, dehors | Rentré (sur 100) | Décision |
+|---|---|---|---|---|
+| Un autre point d'approche (point 3), que l'adversaire roule ou soit garé, seul | + 0,1 ± 0,2 | + 0,2 ± 0,2 s | − 2,0 ± 0,7 | gardé seulement devant un adversaire garé : sans lui, le match de Jean à 73 s reste à 36 points |
+| Points 1, 3, 4 et 6, et la patience ramenée de 12 s à 7 s pour les poses qui coûtent au plan | + 0,6 ± 0,2 | − 1,4 ± 0,3 s | − 1,5 ± 1,1 | rejeté : un match passe de 60 à 16 points (niveau 3, match 4 : une pose qui coûte au plan, faite à 29 s pendant que l'adversaire roulait), et le match de Jean à 73 s restait à 36 points |
+| Ne lâcher que 2 emplacements au plus (3 tirages) | 64,6 ; 65,1 ; 64,5 au lieu de 64,7 ; 64,5 ; 64,9 | | | rejeté : un match passe de 44 à 18 points |
+| Points 1 à 6, mais le lâcher comparé seulement aux poses qui ne coûtent rien au plan | + 0,5 ± 0,2 | − 1,5 ± 0,3 s | − 1,7 ± 1,0 | remplacé : au niveau 4, bloqué devant sa porte, le robot lâchait à 7 s une pile de mur qu'il aurait posée à 12 s |
+| Points 1 à 6 tels qu'écrits plus haut | + 0,6 ± 0,2 | − 1,2 ± 0,3 s | − 1,7 ± 1,0 | **gardé.** Contre la ligne du dessus : + 0,1 ± 0,1 point, mais + 0,3 ± 0,1 s d'arrêt (il attend 12 s au lieu de lâcher à 7 s) ; 16 matchs mieux, 9 moins bien. Choisi pour ne pas jeter une pile qui peut encore être posée |
+| En plus : ne rien lâcher dans un carré de 50 cm devant la porte | 6 matchs du niveau 4 : 28, 44, 52, 30, 54, 54 points au lieu de 60, 52, 60, 22, 52, 60 | | | rejeté ; et le match 2 de Jean du 02/12 retombe de 46 à 36 points |
+
+Ce qui n'est pas réglé :
+
+- **Le robot rentre moins souvent au niveau 4** : 78 puis 68 matchs sur 100
+  (81 puis 85 au niveau 3, 49 puis 46 au niveau 5, 81 puis 80 sur les 600).
+  Sur 600 matchs, 23 retours perdus et 13 gagnés. Dans 10 des 23, le match
+  gagne quand même des points (46 puis 50, 40 puis 50) : le robot construit
+  plus longtemps, puis l'adversaire vient se garer devant notre porte ; à
+  l'étape 12, il n'avait plus rien à faire et attendait déjà dans sa salle du
+  trône. Dans les 13 autres il en perd (niveau 4, match 15 : 60 puis 50).
+- **Rapport de Jean à 83 s : pareil (46 points).** Le passage devant la porte
+  fait 428 mm de large. Le robot a besoin de 382 mm environ, mais le calcul
+  de chemin, fait sur une grille, en demande 432. Piste : un calcul de chemin
+  plus fin dans les passages étroits.
+- **Rapport de Jean à 100 s** : 36 puis 52 points, mais toujours ni mur D2 ni
+  porte.
+- **« L'adversaire barre mon recul »** : rien de changé. Le robot reste figé
+  au milieu d'un recul (niveau 4, match 3, tirage 3000 : 52 points puis 30).
+- **Adversaire immobile en (900, 700) : 34 points puis 26.** Le robot
+  commence maintenant par la carrière du centre ; son plan passe ensuite, il
+  charge sa came, qui ne sert à rien à cet endroit ; avec 2 piles à gauche et
+  la came pleine, il n'entre plus dans sa cour pour le mur du fond, et les
+  pierres lâchées barreraient son propre chemin. Les 17 autres places
+  d'adversaire immobile du vérificateur : 4 font mieux (34 puis 52, 52 puis
+  58, 30 puis 60, 54 puis 60 points), les autres pareil.
+- **Poser par terre pour avancer est un pari.** Une pile de mur lâchée, c'est
+  8 points perdus si l'adversaire s'en va juste après. 24 matchs sur 600
+  perdent des points.
+- **Temps de calcul : trop long pour le Pi tel quel.** Mesuré PC au repos,
+  adversaire immobile en (1500, 700) : la décision la plus longue prend 2,9 s
+  dans le simulateur (1,1 s à l'étape 12) et 9,8 s en Python (2,8 s à
+  l'étape 12). Presque tout ce temps vérifie, pour chaque pose essayée, que
+  le robot pourra ressortir ensuite : une recherche de chemin dans un monde
+  imaginé, 0,2 s chacune en Python, jusqu'à 46 par décision ; dans ce match,
+  le robot de l'étape 13 se retrouve dans une situation où presque rien ne
+  passe. Chercher quoi lâcher ajoute 2 à 3,5 s. Le banc ne le voit pas : le temps du match ne
+  coule pas pendant une décision. À réduire avant de mettre ce code sur le
+  Pi.
+- **Défaut trouvé pendant cette étape, pas corrigé ici** (il date de
+  l'étape 11). L'heure de rentrer passée, le robot annonce « chargé, je ne
+  peux pas rentrer : je pose par terre », et ce lâcher est annulé au pas
+  suivant (« il faut rentrer : on change de route »), puis relancé chaque
+  seconde jusqu'à la fin. La correction tient en une ligne ; essayée sur
+  6 matchs qui avaient perdu leur retour, elle n'en change aucun. Autre cas
+  vu (niveau 5, match 7) : arrêté au milieu d'un recul que l'adversaire
+  barre, le robot prévoit de lâcher au bout de ce recul, qu'il ne peut pas
+  finir. Les deux sont à passer au banc à l'étape suivante.
+- **Piste pour le niveau 4** : bloqué depuis 7 s devant un adversaire garé,
+  faire tout de suite la pose qui coûte au plan quand lâcher ne vaut pas
+  mieux, au lieu d'attendre 12 s. Les 6 matchs de Jean restent pareils. Faite
+  aussi quand l'adversaire roule, elle redonne le match à 16 points du
+  tableau ci-dessus. Pas encore passée au banc.
+
 ### De combien une moyenne bouge toute seule
 
 Un match dépend du tirage de l'erreur de position : le même code, rejoué avec
@@ -385,12 +537,13 @@ python -m simulateur.verifier --court
 python -m simulateur.verifier
 ```
 
-La première joue 7 matchs (2 à 3 minutes), la seconde 38 (22 minutes). Le
-03/12/2026, à la fin de l'étape 12 : **mêmes gestes et mêmes points dans
-38 matchs sur 38**, dont les 3 matchs de Jean, et des cartes de cases libres
-identiques. Les pierres posées par terre pour rentrer comptent comme un
-geste. Trois matchs ajoutés à l'étape 12 : la pierre du linteau prise dans une
-autre carrière, la porte posée avant la tour, le second voyage retardé.
+La première joue 7 matchs (2 à 3 minutes), la seconde 41 (35 minutes). Le
+03/12/2026, à la fin de l'étape 13 : **mêmes gestes et mêmes points dans
+41 matchs sur 41**, dont les 6 matchs de Jean, et des cartes de cases libres
+identiques. Les pierres posées par terre, pour rentrer ou pour avancer,
+comptent comme un geste. Trois matchs ajoutés à l'étape 12 : la pierre du
+linteau prise dans une autre carrière, la porte posée avant la tour, le second
+voyage retardé. Trois à l'étape 13 : les matchs de Jean du 03/12.
 
 Pour que les deux programmes choisissent le même chemin, les coûts de chemin
 sont des multiples exacts de 1/1024 mm dans les deux. Sans cela, deux chemins
