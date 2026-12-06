@@ -22,3 +22,6 @@ config/cameras_calibrees*.json
 .idea/
 
 simulateur/index.html
+
+# Version installée sur le Pi (écrite par scripts/installer_sur_pi.py)
+VERSION.json
