@@ -305,3 +305,20 @@ def test_suiveur_suit_la_pose_predite_tant_qu_il_ne_reconnait_rien():
     fixe = Suiveur(FauxLocalisateur(), pose_initiale=(1000.0, 1000.0, 0.0))
     fixe.traiter(None, 0.0), fixe.traiter(None, 5.0)
     assert cherche[-2:] == [(1000.0, 1000.0, 0.0)] * 2
+
+
+def test_stabilite_suit_la_hauteur_des_cameras(calibration):
+    """07/12/2026 : caméras à 33 cm, hauteur à 14,7 mm près d'une image à
+    l'autre (limite 12 mm, réglée à 16 cm) : accepté, la limite suit la hauteur."""
+    from scripts.calibrer_robot import dispersion_max
+    assert dispersion_max(150.0)[0]["hauteur"] == 12.0
+    limites, k = dispersion_max(337.4)
+    assert k == pytest.approx(337.4 / 160) and limites["hauteur"] == pytest.approx(25.3, abs=0.1)
+    assert limites["inclinaison"] == 1.5
+    for cam in calibration["cameras"]:
+        calibration["resultats"][cam.nom]["hauteur_p5_p95"] = [328.3, 343.0]
+        calibration["resultats"][cam.nom]["y_p5_p95"] = [-20.0, 1.8]
+    assert any("mesures stables" in e for e in echecs(calibration))      # caméras à 155 mm : refusé
+    for cam in calibration["cameras"]:
+        cam.montage.hauteur_mm = 337.4
+    assert not any("mesures stables" in e for e in echecs(calibration))
