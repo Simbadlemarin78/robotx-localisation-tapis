@@ -72,6 +72,14 @@ CONFIG_CAMERAS = os.path.join(RACINE, "config", "cameras.json")
 IMAGES_MIN = 25
 PART_IMAGES_MIN = 0.25
 DISPERSION_MAX = {"hauteur": 12.0, "inclinaison": 1.5, "roulis": 1.5, "lacet": 3.0, "x": 20.0, "y": 20.0}
+# Ces limites en mm ont été réglées avec les caméras à ~16 cm du tapis. Plus
+# haut, une caméra regarde plus loin et chaque image place la caméra un peu
+# moins précisément, en proportion : le 07/12/2026, caméras à 33 cm, hauteur à
+# ±13-15 mm d'une image à l'autre sur les DEUX caméras, alors qu'elles étaient
+# d'accord à 0,4 mm sur le centre de rotation. Les limites en mm suivent donc
+# la hauteur au-delà de 16 cm ; celles en degrés ne changent pas.
+HAUTEUR_REFERENCE_MM = 160.0
+DISPERSION_EN_MM = ("hauteur", "x", "y")
 RESIDU_MAX_PX = 2.5
 HAUTEUR_PLAUSIBLE = (40.0, 450.0)
 INCLINAISON_PLAUSIBLE = (5.0, 85.0)
@@ -170,6 +178,12 @@ def crabe_mesure(r):
     return float(kc), detail, ""
 
 
+def dispersion_max(hauteur_mm):
+    """(limites de dispersion pour une caméra à cette hauteur, facteur appliqué aux limites en mm)."""
+    k = max(1.0, float(hauteur_mm) / HAUTEUR_REFERENCE_MM)
+    return {c: v * k if c in DISPERSION_EN_MM else v for c, v in DISPERSION_MAX.items()}, k
+
+
 def phrase_depart(depart):
     """Où poser le robot, en mots, d'après --depart (x compté depuis le bord
     jaune de la table, cap 0 = avant vers le côté bleu). Avant le 07/12/2026,
@@ -249,13 +263,17 @@ def controler(c):
         larg = {"hauteur": np.ptp(g["hauteur_p5_p95"]), "inclinaison": np.ptp(g["inclinaison_p5_p95"]),
                 "roulis": np.ptp(g["roulis_p5_p95"]), "lacet": np.ptp(g["lacet_p5_p95"]),
                 "x": np.ptp(g["x_p5_p95"]), "y": np.ptp(g["y_p5_p95"])}
-        trop = [k for k in DISPERSION_MAX if larg[k] > DISPERSION_MAX[k]]
+        limites, k_hauteur = dispersion_max(m.hauteur_mm)
+        trop = [k for k in limites if larg[k] > limites[k]]
         e = g.get("ecart_dernieres_passes")
         converge = e is not None and all(e[k] <= CONVERGENCE[k] for k in CONVERGENCE)
         detail = (f"dispersion (p5–p95) : hauteur {larg['hauteur']:.1f} mm, inclinaison {larg['inclinaison']:.2f}°, "
                   f"roulis {larg['roulis']:.2f}°, lacet {larg['lacet']:.2f}°, x {larg['x']:.1f} mm, "
                   f"y {larg['y']:.1f} mm ; résidu {g['residu_px_median']:.2f} px ; "
                   f"{len(g['passes'])} passes, " + ("montage stable" if converge else "montage encore en mouvement"))
+        if k_hauteur > 1.0:
+            detail += (f" ; caméra à {m.hauteur_mm:.0f} mm : limites en mm × {k_hauteur:.2f} (hauteur "
+                       f"{limites['hauteur']:.0f} mm, x et y {limites['x']:.0f} mm)")
         if trop:
             detail += " ; trop dispersé : " + ", ".join(trop)
         sortie.append(controle(
