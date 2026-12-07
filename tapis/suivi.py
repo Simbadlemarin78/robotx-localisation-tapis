@@ -50,9 +50,15 @@ class Suiveur:
         self.n_globales = 0
 
     def estimation(self, t):
-        """Estimation de départ à l'instant t, ou None si perdu."""
+        """Estimation de départ à l'instant t, ou None si perdu.
+        pose_initiale peut être une fonction de t (la pose du robot prolongée
+        avec les vitesses de l'Arduino, en calibration) : tant qu'aucune image
+        n'est reconnue, la recherche suit le robot. Une pose fixe ne suit pas :
+        une caméra qui ne voit rien d'exploitable au départ cherchait ensuite
+        le robot à sa place de départ pendant toute la séquence (calibration
+        du 07/12/2026 depuis 1 m du bord jaune : caméra arrière, 0 image)."""
         if self.derniere is None:
-            return self.pose_initiale
+            return self.pose_initiale(t) if callable(self.pose_initiale) else self.pose_initiale
         t1, p1 = self.derniere
         if t - t1 > PERTE_AVANT_RECHERCHE_GLOBALE_S:
             return None

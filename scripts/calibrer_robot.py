@@ -23,6 +23,12 @@ mesurer à la main, rien à recopier.
 à 10 cm et 10° près, 60 cm libres devant et 50 cm libres sur sa gauche ; main
 sur l'interrupteur des moteurs :
   python3 -m scripts.calibrer_robot --port /dev/ttyACM0
+Ailleurs : --depart X Y CAP (x compté depuis le bord jaune, cap 0 = avant vers
+le côté bleu), par exemple à 1 m du bord jaune pour que le tour sur place se
+fasse au centre :
+  python3 -m scripts.calibrer_robot --depart 1000 1000 0
+Si le robot n'est pas posé à --depart, le calcul part de la position vue par
+les caméras et le rapport le dit.
 Refaire le calcul d'un essai déjà enregistré (le robot ne bouge pas) :
   python3 -m scripts.calibrer_robot --essai donnees/calibration/2026-12-01_14h05
 Revenir à la configuration d'avant une installation :
@@ -164,6 +170,29 @@ def crabe_mesure(r):
     return float(kc), detail, ""
 
 
+def phrase_depart(depart):
+    """Où poser le robot, en mots, d'après --depart (x compté depuis le bord
+    jaune de la table, cap 0 = avant vers le côté bleu). Avant le 07/12/2026,
+    le programme disait toujours « au centre de la table », même avec un autre
+    --depart : Jean a posé le robot au centre au lieu de 1 m du bord jaune."""
+    x, y, cap = (float(v) for v in depart)
+    if abs(x - 1500) < 1 and abs(y - 1000) < 1:
+        ou = "Robot au centre de la table (1500, 1000)"
+    else:
+        bord = f"{x / 10:.0f} cm du bord de la table côté jaune" if x <= 1500 else \
+            f"{(3000 - x) / 10:.0f} cm du bord de la table côté bleu"
+        ou = (f"Robot posé en ({x:.0f}, {y:.0f}) : son centre à {bord}, "
+              + ("au milieu dans la largeur" if abs(y - 1000) < 1 else f"et à {y / 10:.0f} cm du bord y = 0"))
+    c = float(ecart_angle_deg(cap, 0.0))
+    if abs(c) < 1:
+        sens = "avant vers le côté bleu"
+    elif abs(abs(c) - 180) < 1:
+        sens = "avant vers le côté jaune"
+    else:
+        sens = f"cap {cap:.0f}° (0 = avant vers le côté bleu)"
+    return f"{ou}, {sens}"
+
+
 def crabe_a_installer(r, chemin_roues, chemin_ino=CHEMIN_INO):
     """Facteur de crabe à écrire dans config/roues.json : (facteur ou None,
     d'où il vient, phrase pour le journal).
@@ -203,8 +232,9 @@ def controler(c):
         sortie.append(controle(
             f"{nom} : calibration", False, message,
             "Vérifie que cette caméra voit le tapis (image nette, rien devant l'objectif, câble marqué CAMERA), "
-            "que le robot était posé au centre de la table, avant vers le côté bleu, et qu'au moins un tag ArUco "
-            "(les 4 carrés noir et blanc du tapis) passe devant la caméra pendant le tour sur place."))
+            f"que le robot était bien posé là où le disait --depart ({phrase_depart(c['meta'].get('depart', (1500, 1000, 0)))}), et "
+            "qu'au moins un tag ArUco (les 4 carrés noir et blanc du tapis) passe devant la caméra pendant le tour "
+            "sur place."))
 
     for cam in c["cameras"]:
         g, m, nom = c["resultats"][cam.nom], cam.montage, cam.nom
@@ -531,7 +561,7 @@ def main():
         else:
             arguments += ["--port", args.port]
             journal("=== 1/4 Enregistrement : le robot va rouler seul ~40 s ===")
-            journal("Robot au centre de la table, avant vers le côté bleu, 60 cm libres devant et 50 cm libres sur "
+            journal(f"{phrase_depart(args.depart)}, à 10 cm et 10° près, 60 cm libres devant et 50 cm libres sur "
                     "sa gauche, main sur l'interrupteur des moteurs.")
             journal("Il avance, fait un tour sur place, recule, puis glisse de 40 cm sur sa gauche et revient.")
             journal("Les caméras et l'Arduino démarrent (quelques secondes), puis le programme attend que tu "

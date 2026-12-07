@@ -39,7 +39,8 @@ l'installation) en une commande ; il appelle calibrer() ci-dessous.
 
 Ce qu'il faut pour que l'amorçage marche : robot posé à sa pose de départ
 (par défaut le centre de la table, cap 0 = vers le côté bleu, à 10 cm et 10°
-près), et chaque caméra qui voit au moins un des 4 tags pendant la séquence
+près ; s'il est posé ailleurs, les passes suivantes partent de la pose de
+départ vue par la caméra, voir depart_vu), et chaque caméra qui voit au moins un des 4 tags pendant la séquence
 (le tour complet sur place les fait passer devant chaque caméra). Les noms
 « avant » / « arriere » ne sont que des étiquettes : la direction réelle de
 chaque caméra est mesurée (lacet), quel que soit son connecteur.
@@ -57,7 +58,7 @@ from dataclasses import asdict
 import cv2
 import numpy as np
 
-from tapis.amorcage import amorcer
+from tapis.amorcage import amorcer, pose_robot_a, poses_robot_estimees
 from tapis.calibration import cercle, correspondances, deroule_deg, moyenne_angles_deg, pose_camera
 from tapis.carte import charger_carte_grille
 from tapis.config_cameras import depuis_liste, sauver_cameras
@@ -88,6 +89,10 @@ ACCORD_IMAGES_MIN = 10
 ACCORD_ETENDUE_MAX_DEG = 1.0       # 0,7° environ sur les essais du vrai robot du 03/12/2026
 ACCORD_ECART_MAX_DEG = 4.0         # au-delà : ce n'est plus un défaut de mesure
 
+# Robot posé ailleurs qu'à --depart : au-delà, on le dit dans le rapport.
+DEPART_ECART_MAX_MM = 100.0
+DEPART_ECART_MAX_DEG = 10.0
+
 
 def hors_crabe(images):
     """Les images de la séquence, sans celles de l'aller-retour en crabe."""
@@ -102,12 +107,72 @@ def lire_essai(dossier):
     return meta, images, vitesses
 
 
-def poses_une_camera(dossier, images, cam_robot, modele, depart, carte, focale, tourner=False):
+def robot_depuis_camera(x_cam, y_cam, direction, montage):
+    """Pose du robot (x, y, cap) d'après la position de la caméra sur la
+    table et la direction qu'elle regarde, pour ce montage."""
+    cap = direction - montage.lacet_deg
+    c, s = math.cos(math.radians(cap)), math.sin(math.radians(cap))
+    return (x_cam - (c * montage.x_mm - s * montage.y_mm), y_cam - (s * montage.x_mm + c * montage.y_mm),
+            float(normaliser_angle_deg(cap)))
+
+
+def depart_vu(poses, montage, depart, montage_amorce=None):
+    """Pose de départ du robot (x, y, cap) d'après une caméra : médiane de ses
+    poses pendant le premier arrêt (arret0) avec ce montage ; à défaut, d'après
+    l'amorçage par les tags (son montage place la caméra par rapport au départ
+    donné) ; None sinon.
+
+    Pourquoi : quand le robot n'est pas posé à --depart, l'amorçage met
+    l'écart dans le montage (x de 664 mm au lieu de 144 le 07/12/2026, robot
+    posé au centre avec --depart 1000 1000 0). La première passe trouve le vrai
+    montage ; la suivante doit donc partir de la vraie pose de départ, sinon
+    elle cherche le robot au mauvais endroit et ne reconnaît plus rien."""
+    debut = [p for _, phase, p in poses if phase == "arret0"]
+    if len(debut) >= 2:
+        r = np.array([robot_depuis_camera(p["x"], p["y"], p["direction"], montage) for p in debut])
+        return (float(np.median(r[:, 0])), float(np.median(r[:, 1])),
+                float(normaliser_angle_deg(moyenne_angles_deg(r[:, 2]))))
+    if montage_amorce is not None:
+        x0, y0, c0 = (float(v) for v in depart)
+        c, s = math.cos(math.radians(c0)), math.sin(math.radians(c0))
+        a = montage_amorce
+        return robot_depuis_camera(x0 + c * a.x_mm - s * a.y_mm, y0 + s * a.x_mm + c * a.y_mm,
+                                   c0 + a.lacet_deg, montage)
+    return None
+
+
+def ecart_depart(vu, depart):
+    """(écart en mm, écart de cap en degrés) entre deux poses de départ."""
+    return (math.hypot(vu[0] - float(depart[0]), vu[1] - float(depart[1])),
+            abs(float(ecart_angle_deg(vu[2], float(depart[2])))))
+
+
+def phrase_ecart_depart(vu, depart):
+    """La phrase du rapport quand le robot n'était pas posé à --depart."""
+    d_mm, d_deg = ecart_depart(vu, depart)
+    return (f"le robot n'était pas posé à la position donnée par --depart ({float(depart[0]):.0f}, "
+            f"{float(depart[1]):.0f}, cap {float(depart[2]):.0f}°) mais vers ({vu[0]:.0f}, {vu[1]:.0f}, "
+            f"cap {vu[2]:.0f}°), à {d_mm / 10:.0f} cm et {d_deg:.0f}° de là. Le calcul continue avec la position "
+            f"vue par les caméras ; la prochaine fois, pose-le à la position donnée (x compté depuis le bord "
+            f"jaune, cap 0 = avant vers le côté bleu).")
+
+
+def poses_une_camera(dossier, images, cam_robot, modele, depart, carte, focale, tourner=False, odometrie=None):
     """Une passe pour une caméra : liste de (t, phase, pose caméra), et (K, D).
-    tourner : images de l'essai à l'envers, tournées de 180° à la lecture."""
+    tourner : images de l'essai à l'envers, tournées de 180° à la lecture.
+    odometrie : (phases, vitesses) de l'essai ; tant qu'aucune image n'est
+    reconnue, la recherche suit alors la pose du robot prolongée depuis
+    `depart` avec les vitesses de l'Arduino, au lieu de rester au départ."""
     from tapis.suivi import Suiveur
     loc = Localisateur(carte, modele, cam_robot.montage, dossier_cache=DONNEES)
-    suiveur = Suiveur(loc, pose_initiale=tuple(depart))
+    if odometrie is not None:
+        robot = poses_robot_estimees(depart, *odometrie)
+        def predite(t):
+            x, y, cap = pose_robot_a(robot, t)
+            return float(x), float(y), float(normaliser_angle_deg(cap))
+        suiveur = Suiveur(loc, pose_initiale=predite)
+    else:
+        suiveur = Suiveur(loc, pose_initiale=tuple(depart))
     couples = []
     for l in images:
         im = cv2.imread(os.path.join(dossier, l["fichier"]), cv2.IMREAD_GRAYSCALE)
@@ -368,6 +433,8 @@ def calibrer(essai, focale="libre", passes=2, amorcage="tags", dossier_optique=C
         deja_tournees = (not images_brutes) and cam.retourner
         tourner = False
         info_amorcage = None
+        montage_amorce = None
+        depart = tuple(float(v) for v in meta["depart"])
         if amorcage == "tags":
             a = amorcer(essai, hors_crabe(imgs), modele, meta["depart"], meta["phases"], vitesses)
             if a is None:
@@ -375,6 +442,7 @@ def calibrer(essai, focale="libre", passes=2, amorcage="tags", dossier_optique=C
                         "amorçage avec le montage de config/cameras.json.")
             else:
                 m = a.montage
+                montage_amorce = copy.deepcopy(m)
                 courante.montage = m
                 tourner = a.renversee
                 sens_image = "à l'envers" if tourner else "à l'endroit"
@@ -390,12 +458,16 @@ def calibrer(essai, focale="libre", passes=2, amorcage="tags", dossier_optique=C
         historique = []
         try:
             for passe in range(PASSES_MAX):
-                poses, K, D = poses_une_camera(essai, imgs, courante, modele, meta["depart"], carte, focale,
-                                               tourner=tourner)
+                poses, K, D = poses_une_camera(essai, imgs, courante, modele, depart, carte, focale,
+                                               tourner=tourner, odometrie=(meta["phases"], vitesses))
                 g = geometrie(poses, meta["phases"])
                 courante.montage.hauteur_mm, courante.montage.inclinaison_deg = g["hauteur"], g["inclinaison"]
                 courante.montage.roulis_deg, courante.montage.lacet_deg = g["roulis"], g["lacet"]
                 courante.montage.x_mm, courante.montage.y_mm = g["x_mm"], g["y_mm"]
+                # Passe suivante : depuis la pose de départ vue avec ce montage.
+                vu = depart_vu(poses, courante.montage, meta["depart"], montage_amorce)
+                if vu is not None:
+                    depart = vu
                 modele = copy.deepcopy(modele)
                 modele.K, modele.distorsion = K, D
                 historique.append(_montage_passe(g))
@@ -413,6 +485,10 @@ def calibrer(essai, focale="libre", passes=2, amorcage="tags", dossier_optique=C
             journal(sortie["erreurs"][cam.nom])
             continue
         g["images_total"] = len(hors_crabe(imgs))
+        g["depart_vu"] = list(depart)
+        d_mm, d_deg = ecart_depart(depart, meta["depart"])
+        if d_mm > DEPART_ECART_MAX_MM or d_deg > DEPART_ECART_MAX_DEG:
+            journal(f"{cam.nom} : ATTENTION, {phrase_ecart_depart(depart, meta['depart'])}")
         g["passes"] = historique
         g["ecart_dernieres_passes"] = _ecart_passes(historique[-1], historique[-2]) if len(historique) > 1 else None
         g["amorcage"] = info_amorcage
