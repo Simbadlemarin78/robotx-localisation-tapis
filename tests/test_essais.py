@@ -14,7 +14,7 @@ import types
 
 import pytest
 
-from scripts import rapatrier_pi, tableau_essais
+from scripts import page_progres, rapatrier_pi, tableau_essais
 from tapis import essais
 
 INSTANT = datetime.datetime(2026, 12, 7, 9, 12, 5)
@@ -196,6 +196,43 @@ def test_tableau_doublons_notes_et_comparaison(tmp_path):
     assert all(os.path.exists(c) for c in chemins)
     texte = tableau_essais.texte_comparaison(groupes[1])
     assert "fedcba9" in texte and "vieille" in texte
+    # La page des progrès est refaite avec le tableau.
+    page = os.path.join(str(tmp_path), page_progres.NOM_PAGE)
+    assert page in chemins
+    D = lire_donnees_page(page)
+    assert len(D["essais"]) == 4 and [v["version"] for v in D["versions"]] == ["vieille", "fedcba9"]
+    assert [e["v"] for e in D["essais"]] == [1, 2, 2, 2]
+    assert D["essais"][1]["valeurs"]["depassement_moy_mm"] == pytest.approx(0.0, abs=1.5)
+    g = D["groupes"][1]
+    assert g["v"] == 2 and g["precedente"] == 1 and g["essais"] == 3
+    assert g["comparaison"]["depassement_moy_mm"][2] == "pas assez de mesures pour conclure"
+    assert g["valeurs"]["sauts_par_min"][2] == 3                          # moyenne des 3 essais de la version
+
+
+def lire_donnees_page(chemin):
+    texte = open(chemin, encoding="utf-8").read()
+    debut = texte.index('<script type="application/json" id="donnees">') + len('<script type="application/json" id="donnees">')
+    return json.loads(texte[debut:texte.index("</script>", debut)])
+
+
+def test_page_progres_sans_nan_ni_balise(tmp_path):
+    # Valeurs absentes ou NaN : null dans la page ; « </script> » dans une remarque ne casse pas la page.
+    lignes = [{"date": "~2026-12-03 14:40", "type": "match jaune", "version": "abc", "calibration": "c1",
+               "dossier": "m1", "remarque": "fin </script><b>", "score": 60, "erreur_cam_med_mm": float("nan")},
+              {"date": "2026-12-07 09:12", "type": "cibles", "version": "abc", "calibration": "c2",
+               "dossier": "c", "remarque": "", "depassees_pct": 12.5}]
+    page = page_progres.ecrire_page(str(tmp_path / "p.html"), lignes, [], datetime.datetime(2026, 12, 7, 9, 30))
+    D = lire_donnees_page(page)
+    assert D["essais"][0]["valeurs"]["erreur_cam_med_mm"] is None and D["essais"][0]["valeurs"]["score"] == 60
+    assert D["essais"][0]["approx"] and D["essais"][0]["date"] == "2026-12-03 14:40"
+    assert D["essais"][0]["remarque"] == "fin </script><b>"
+    assert [e["famille"] for e in D["essais"]] == ["matchs", "cibles"]
+    assert [v["v"] for v in D["versions"]] == [1, 2]                      # même code, autre calibration
+    assert D["genere"] == "2026-12-07 09:30:00" and not os.path.exists(page + ".tmp")
+    boutons = {i["cle"]: i for i in D["indicateurs"]}
+    assert boutons["erreur_cam_p90_mm"]["court"] == "erreur à l'arrivée, caméras (90 %)"
+    assert boutons["erreur_cam_p90_mm"]["unite"] == "mm" and boutons["erreur_cam_p90_mm"]["objectif"] == 5.0
+    assert boutons["acceleration_max"]["unite"] == "mm/s²" and boutons["score"]["sens"] == 1
 
 
 def test_verdict():
