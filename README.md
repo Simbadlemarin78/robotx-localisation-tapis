@@ -196,6 +196,8 @@ python -m scripts.tableau_essais
 
 écrit `CodePi/retours_pi/tableau_essais.xlsx` (et `.csv`) : feuille « Essais », une ligne par essai (score, cibles atteintes, erreur à l'arrivée vue par les caméras robot arrêté, dépassements et reculs, durée des 50 derniers mm, vitesses et accélérations demandées, reconnaissance de chaque caméra, écart entre caméras, temps perdu et à l'estime, recalages, sauts de position, plus long trou sans pose, version du code et calibration) ; feuille « Versions », chaque version (code + calibration) comparée à la précédente du même type d'essai, « mieux » ou « moins bien » seulement si l'écart dépasse 2 fois son incertitude ; feuille « Arrivées », une ligne par cible ; feuille « Explications ». La version et la calibration des essais d'avant le 07/12 sont dans `CodePi/retours_pi/notes_essais.json`.
 
+**Page des progrès** : `CodePi/retours_pi/progres_robot.html` (double-clic, aucun serveur ni internet), refaite avec le tableau, donc après chaque essai rapatrié. Un bouton par caractéristique (dépassement, erreur à l'arrivée, accélération max, reconnaissance des caméras, temps perdu...) affiche sa courbe, un point par essai dans l'ordre des dates, matchs et séries de cibles séparés (filtre Tous / Matchs / Cibles). Les versions (code + calibration) sont en bandes V1, V2... avec la valeur de chaque version et sa bande de ± 2 incertitudes, et au-dessus le verdict de la dernière version comparée à la précédente (même règle que la feuille « Versions »). La page se recharge seule toutes les 30 s : la laisser ouverte pendant une séance d'essais. Elle est écrite par `scripts/page_progres.py`.
+
 La version du code vient de `~/localisation_tapis/VERSION.json` sur le Pi, écrit par `scripts/installer_sur_pi.py` à chaque installation (qui part maintenant de ce commit : plus besoin de `--base`).
 
 ## Partie simulée sur le vrai robot (02/12/2026)
@@ -251,7 +253,7 @@ python3 -m scripts.piloter --port /dev/ttyACM0 --depart 250 1000 0 --jeu jaune -
 Sur la page : « Démarrer », « Pause » (ou STOP), « Remettre les pierres »,
 couleur, case « Robot adverse sur la table ». Hors match, un clic
 sur la carte envoie le robot en contournant les pierres. À la fin,
-`donnees/pilotage/partie.json` contient les événements et le score.
+`partie.json`, dans le dossier daté de l'essai (`donnees/pilotage/<date_heure>_jaune/`), contient les événements et le score.
 
 **Robot immobile en plein match (essais réels du 03/12, corrigé).** À 600 mm/s,
 deux matchs sur trois se sont figés au même endroit : après le mur D2, le robot
@@ -416,6 +418,7 @@ Correction au passage : le roulis calculé par `mesurer_tags` et `calibrer_sur_t
 | `tapis/essais.py` | un dossier daté par essai, version du code (VERSION.json ou git) et calibration notées dans `infos.json` |
 | `scripts/rapatrier_pi.py`, `rapatrier_journaux.bat` | copie sur le PC les essais du Pi dès qu'il est joignable, puis refait le tableau |
 | `scripts/tableau_essais.py` | tableau cumulatif des essais réels (`CodePi/retours_pi/tableau_essais.xlsx`), versions comparées |
+| `scripts/page_progres.py` | page des progrès (`CodePi/retours_pi/progres_robot.html`) : une courbe par caractéristique, essai après essai |
 | `tapis/localisabilite.py` | carte « où et dans quelle direction la caméra se localise » |
 | `tapis/interface_pilotage.html` | page web de pilotage (carte cliquable, STOP, vitesse, image caméra) |
 | `scripts/piloter.py` | pilotage : localisation (1 ou 2 caméras) + commande 50 Hz + page web, réel ou `--simulation` |

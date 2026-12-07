@@ -22,8 +22,11 @@ Ce qu'il fait à chaque passage :
      la main sous un autre nom) n'est pas copié deux fois ;
   5. copie aussi les rapports des calibrations (fichiers .json et .txt de
      donnees/calibration/<essai>/, pas les images) dans retours_pi/calibrations/ ;
-  6. s'il a copié un essai, refait le tableau et affiche une ligne par
-     nouvel essai, puis la comparaison de la dernière version à la précédente.
+  6. s'il a copié un essai, refait le tableau et la page des progrès
+     (retours_pi/progres_robot.html, à laisser ouverte dans le navigateur :
+     elle se recharge seule) et affiche une ligne par nouvel essai, puis la
+     comparaison de la dernière version à la précédente.
+Avec --surveiller, le tableau et la page sont aussi refaits au démarrage.
 Il ne supprime rien, ni sur le Pi ni sur le PC, et ne fait jamais bouger le robot.
 Ce qui a déjà été copié est noté dans retours_pi/.rapatries.json.
 """
@@ -301,7 +304,8 @@ def mettre_a_jour_tableau(destination, nouveaux):
         gs = [g for g in groupes if g["famille"] == famille]
         if gs:
             print(texte_comparaison(gs[-1]), flush=True)
-    dire("tableau à jour : " + chemins[-1])
+    for c in chemins[1:]:
+        dire(("page des progrès à jour : " if c.endswith(".html") else "tableau à jour : ") + c)
 
 
 def passage(pi, destination, etat):
@@ -350,6 +354,7 @@ def main():
             dire(f"{len(nouveaux)} nouvel(s) essai(s) copié(s).")
         sys.exit(0 if etat.get("joignable") else 1)
     dire(f"Surveillance du Pi toutes les {args.periode:.0f} s (Ctrl+C pour arrêter).")
+    mettre_a_jour_tableau(args.destination, set())   # la page des progrès est à jour dès le départ
     try:
         while True:
             try:

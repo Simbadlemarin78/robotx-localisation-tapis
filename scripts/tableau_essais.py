@@ -10,7 +10,10 @@ scripts/rapatrier_pi.py) et écrit dans ce même dossier :
   tableau_essais.xlsx  feuilles « Essais » (une ligne par essai),
                        « Versions » (chaque version comparée à la précédente),
                        « Arrivées » (une ligne par cible), « Explications » ;
-  tableau_essais.csv   la feuille « Essais », pour un autre programme.
+  tableau_essais.csv   la feuille « Essais », pour un autre programme ;
+  progres_robot.html   la page des progrès (scripts/page_progres.py) : un
+                       bouton par caractéristique, sa courbe essai après
+                       essai ; elle se recharge seule toutes les 30 s.
 Un même essai copié deux fois (même journal) ne compte qu'une fois.
 
 Ce qui est mesuré (voir la feuille « Explications ») :
@@ -787,6 +790,11 @@ def ecrire(racine=RETOURS_PI, notes=None):
         print("openpyxl absent : pas de .xlsx (pip install openpyxl), seulement le .csv.")
     except PermissionError:
         print(f"{NOM_TABLEAU}.xlsx est ouvert dans Excel : ferme-le puis relance (le .csv est à jour).")
+    try:                                        # la page des progrès ne doit pas empêcher le tableau
+        from scripts.page_progres import NOM_PAGE, ecrire_page
+        chemins.append(ecrire_page(os.path.join(racine, NOM_PAGE), lignes, groupes))
+    except Exception as e:
+        print(f"Page des progrès pas écrite : {e!r}")
     return lignes, groupes, doublons, chemins
 
 
