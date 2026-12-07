@@ -118,7 +118,7 @@ Les cartes (`donnees/carte_*.png`) et les cartes de localisabilité pour `config
 - STOP : arrêt avec freinage (78 mm parcourus depuis 300 mm/s en simulation). « Couper les moteurs » : roues libres.
 - Si aucune caméra ne donne de pose, le robot roule à l'estime (150 mm/s max, 400 mm et 90° au plus), puis tourne sur place pour qu'une caméra regarde le centre de la table.
 - Si le programme du Pi s'arrête, l'Arduino freine seul au bout de 200 ms (135 mm parcourus depuis 300 mm/s) et coupe les moteurs au bout de 2 s.
-- Fichiers écrits à l'arrêt (Ctrl+C) dans `donnees/pilotage/` : `journal_pilotage.csv` (pose estimée, cible, consigne, état, 50 lignes/s), `journal_cameras.csv` (par tour de localisation : réussite et points de chaque caméra, pose fusionnée, écart entre caméras, temps de calcul), `arrivees.json`, `resume.json` (chiffres à relever).
+- Chaque lancement écrit dans un dossier neuf, jamais écrasé : `donnees/pilotage/<date_heure>_<bleu|jaune|cibles>/` (par exemple `2026-12-07_09h12m05_bleu`, `--nom essai3` ajoute `_essai3`). Dès le départ : `infos.json` (options, version du code, calibration des caméras et des roues). À l'arrêt (Ctrl+C, fin de partie, terminal fermé ou SSH coupé) : `journal_pilotage.csv` (pose estimée, cible, consigne, état, 50 lignes/s), `journal_cameras.csv` (par tour de localisation : réussite et points de chaque caméra, pose fusionnée, écart entre caméras, temps de calcul), `arrivees.json`, `partie.json` (en partie) et en dernier `resume.json` (chiffres à relever). `--sortie DOSSIER` choisit le dossier ; s'il contient déjà un essai, les journaux vont dans `DOSSIER_<date_heure>` à côté.
 
 Résultats en simulation (27/11/2026, 8 cibles enchaînées, même scénario) :
 
@@ -178,7 +178,25 @@ Il faut toutes les corrections. L'heure du capteur seule laisse des demi-tours d
 
 Retard réel d'une caméra : `python -m scripts.mesurer_retard --essai donnees/calibration/essaiN --cameras config/cameras.json`. La méthode compare la trajectoire vue par la caméra à l'odométrie décalée (`tapis/retard.py`). Sur l'essai 3, enregistré avec l'heure de réception : rotation, caméra arrière, retard sur l'odométrie de 0 ± 20 ms. En translation, le résultat est illisible à cause des vibrations. Sur le Pi, robot immobile : 21 à 23 ms entre la prise de vue et la réception, pour les deux caméras (horloge CLOCK_MONOTONIC).
 
-Analyser un essai (simulation ou vrai robot) : `python -m scripts.analyser_pilotage --dossier donnees/pilotage` donne, par cible, le dépassement, le recul, les demi-tours, l'erreur et la durée.
+Analyser un essai (simulation ou vrai robot) : `python -m scripts.analyser_pilotage` (le dernier essai de `donnees/pilotage/`, ou `--dossier donnees/pilotage/<essai>`) donne, par cible, le dépassement, le recul, les demi-tours, l'erreur et la durée.
+
+### Journaux des essais réels : rapatriement et tableau (07/12/2026)
+
+Sur le PC (dossier `localisation_tapis`, PC sur le partage iPhone) :
+
+```
+python -m scripts.rapatrier_pi --surveiller
+```
+
+(ou double-clic sur `rapatrier_journaux.bat`). Toutes les 20 s, si le Pi répond, chaque essai terminé de `~/localisation_tapis/donnees/pilotage/` est copié dans `CodePi/retours_pi/<nom de l'essai>/` (un essai en cours attend sa fin ; un journal déjà sur le PC n'est pas recopié ; les rapports de calibration vont dans `retours_pi/calibrations/`). Puis le tableau est refait :
+
+```
+python -m scripts.tableau_essais
+```
+
+écrit `CodePi/retours_pi/tableau_essais.xlsx` (et `.csv`) : feuille « Essais », une ligne par essai (score, cibles atteintes, erreur à l'arrivée vue par les caméras robot arrêté, dépassements et reculs, durée des 50 derniers mm, vitesses et accélérations demandées, reconnaissance de chaque caméra, écart entre caméras, temps perdu et à l'estime, recalages, sauts de position, plus long trou sans pose, version du code et calibration) ; feuille « Versions », chaque version (code + calibration) comparée à la précédente du même type d'essai, « mieux » ou « moins bien » seulement si l'écart dépasse 2 fois son incertitude ; feuille « Arrivées », une ligne par cible ; feuille « Explications ». La version et la calibration des essais d'avant le 07/12 sont dans `CodePi/retours_pi/notes_essais.json`.
+
+La version du code vient de `~/localisation_tapis/VERSION.json` sur le Pi, écrit par `scripts/installer_sur_pi.py` à chaque installation (qui part maintenant de ce commit : plus besoin de `--base`).
 
 ## Partie simulée sur le vrai robot (02/12/2026)
 
@@ -395,6 +413,9 @@ Correction au passage : le roulis calculé par `mesurer_tags` et `calibrer_sur_t
 | `tapis/retard.py`, `scripts/mesurer_retard.py` | retard d'une caméra mesuré sur un essai de calibration |
 | `scripts/banc_kalman.py` | banc d'essai rapide de l'estimation (sans images), ancien contre nouveau |
 | `scripts/analyser_pilotage.py` | dépassements, reculs et demi-tours par cible, d'après les journaux de `piloter` |
+| `tapis/essais.py` | un dossier daté par essai, version du code (VERSION.json ou git) et calibration notées dans `infos.json` |
+| `scripts/rapatrier_pi.py`, `rapatrier_journaux.bat` | copie sur le PC les essais du Pi dès qu'il est joignable, puis refait le tableau |
+| `scripts/tableau_essais.py` | tableau cumulatif des essais réels (`CodePi/retours_pi/tableau_essais.xlsx`), versions comparées |
 | `tapis/localisabilite.py` | carte « où et dans quelle direction la caméra se localise » |
 | `tapis/interface_pilotage.html` | page web de pilotage (carte cliquable, STOP, vitesse, image caméra) |
 | `scripts/piloter.py` | pilotage : localisation (1 ou 2 caméras) + commande 50 Hz + page web, réel ou `--simulation` |

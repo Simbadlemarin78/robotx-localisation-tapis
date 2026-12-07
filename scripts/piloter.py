@@ -45,6 +45,15 @@ Ce qui tourne en parallèle :
 Sans consigne (pas de cible, STOP, programme arrêté), l'Arduino freine seul
 au bout de 200 ms et coupe les moteurs au bout de 2 s.
 
+Journaux : chaque lancement écrit dans un dossier neuf, jamais écrasé
+(tapis/essais.py), par exemple donnees/pilotage/2026-12-07_09h12m05_bleu/ :
+infos.json dès le départ (options, version du code, calibration), puis à la
+fin journal_pilotage.csv, journal_cameras.csv, arrivees.json, partie.json et
+en dernier resume.json. --nom ajoute un mot au nom du dossier ; --sortie
+choisit le dossier (s'il contient déjà un essai, un dossier daté à côté).
+Sur le PC, scripts/rapatrier_pi.py les copie dans CodePi/retours_pi/ et
+scripts/tableau_essais.py en fait un tableau, une ligne par essai.
+
 Simulation réaliste (valeurs par défaut) : chaque image montre le robot tel
 qu'il était --sim-retard secondes plus tôt, les deux caméras ne prennent pas
 leurs images au même instant, un tour de localisation dure au moins
@@ -55,6 +64,7 @@ défaut (image datée à sa réception), --estimateur simple l'ancien estimateur
 
 import argparse
 import csv
+import datetime
 import json
 import math
 import os
@@ -74,6 +84,7 @@ from tapis import parametres as P
 from tapis.affichage import carte_couleur, points_inliers_camera
 from tapis.carte import charger_carte_grille, charger_gris
 from tapis.config_cameras import charger_cameras
+from tapis.essais import calibration_utilisee, choisir_dossier, ecrire_json, infos_essai, mode_essai
 from tapis.fusion import composer, ecart_poses, fusionner, inverser
 from tapis.kalman import FiltreKalman, bruit_mesure
 from tapis.localisabilite import CarteLocalisabilite
@@ -800,7 +811,10 @@ def main():
                     help="corrections des roues (scripts/calibrer_robot.py) ; « aucun » pour ne rien corriger")
     ap.add_argument("--scenario", help="cibles enchaînées sans la page, ex. \"800,1200;1500,700,90\" (tests)")
     ap.add_argument("--duree-max", type=float, help="arrêt automatique au bout de ce temps (s, tests)")
-    ap.add_argument("--sortie", default=os.path.join(DONNEES, "pilotage"))
+    ap.add_argument("--sortie", default=None,
+                    help="dossier des journaux (défaut : donnees/pilotage/<date_heure>_<bleu|jaune|cibles>, neuf à "
+                         "chaque lancement ; un dossier qui contient déjà un essai n'est jamais écrasé)")
+    ap.add_argument("--nom", default=None, help="mot ajouté au nom du dossier des journaux (ex. essai3)")
     ap.add_argument("--estimateur", choices=("kalman", "simple"), default="kalman",
                     help="kalman : filtre qui pondère odométrie et caméras (défaut) ; simple : ancien recalage complet")
     ap.add_argument("--sim-retard", type=float, default=0.05,
@@ -828,14 +842,32 @@ def main():
     args = ap.parse_args()
     if args.taille is None:
         args.taille = "640x360" if args.simulation else "1152x648"
-    os.makedirs(args.sortie, exist_ok=True)
+    args.ligne_de_commande = " ".join(sys.argv)
+    debut = datetime.datetime.now()
+    args.sortie, message = choisir_dossier(args.sortie, mode_essai(args.jeu, args.simulation), args.nom, debut)
+    if message:
+        print(message, flush=True)
     cv2.setNumThreads(2)
 
     def sur_sigterm(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, sur_sigterm)
+    # Terminal fermé ou connexion SSH coupée : on s'arrête aussi proprement (robot arrêté, journaux écrits).
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, sur_sigterm)
     pilote = Pilote(args)
     pilote.t_debut = time.monotonic()
+    os.makedirs(args.sortie, exist_ok=True)
+    try:
+        infos = infos_essai(args.sortie, args, debut,
+                            calibration=calibration_utilisee(args.cameras, None if args.roues == "aucun" else args.roues))
+        infos["corrections_roues_appliquees"] = pilote.corrections_roues
+        ecrire_json(os.path.join(args.sortie, "infos.json"), infos)
+    except Exception as e:                       # le robot doit pouvoir rouler même sans ces informations
+        print(f"ATTENTION : infos.json non écrit ({e!r})", flush=True)
+        infos = {"dossier": os.path.basename(args.sortie), "debut": debut.isoformat(timespec="seconds"),
+                 "erreur_infos": repr(e)}
+    print(f"Journaux de cet essai : {args.sortie}", flush=True)
     if args.jeu:
         from jeu.monde import CHEMIN_CONFIG, charger_config
         from jeu.partie import Partie
@@ -873,9 +905,9 @@ def main():
         if args.simulation:
             entete += ["x_vrai", "y_vrai", "cap_vrai"]
         entete += ["statut"]
-        with open(os.path.join(args.sortie, "journal_pilotage.csv"), "w", newline="") as f:
+        with open(os.path.join(args.sortie, "journal_pilotage.csv"), "w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows([entete] + pilote.journal)
-        with open(os.path.join(args.sortie, "arrivees.json"), "w") as f:
+        with open(os.path.join(args.sortie, "arrivees.json"), "w", encoding="utf-8") as f:
             json.dump(pilote.arrivees, f, indent=1, ensure_ascii=False)
         entete = ["t_image"]
         for v in pilote.voies:
@@ -886,16 +918,29 @@ def main():
             entete += ["x_vrai", "y_vrai", "cap_vrai"]
         entete += ["innovation_mm", "mahalanobis2", "age_images_s", "horodatage", "incertitude_mm",
                    "glissement_avance", "glissement_crabe", "glissement_rotation"]
-        with open(os.path.join(args.sortie, "journal_cameras.csv"), "w", newline="") as f:
+        with open(os.path.join(args.sortie, "journal_cameras.csv"), "w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows([entete] + pilote.journal_cameras)
         if pilote.partie is not None:
             pilote.partie.en_marche = False
             with open(os.path.join(args.sortie, "partie.json"), "w", encoding="utf-8") as f:
                 json.dump(pilote.partie.bilan(), f, indent=1, ensure_ascii=False)
+        fin = datetime.datetime.now()
+        infos.update(fin=fin.isoformat(timespec="seconds"), duree_s=round((fin - debut).total_seconds(), 1))
+        if pilote.partie is not None:
+            infos["statut_partie"] = pilote.partie.statut
+        try:
+            ecrire_json(os.path.join(args.sortie, "infos.json"), infos)
+        except Exception as e:
+            print(f"ATTENTION : infos.json non complété ({e!r})", flush=True)
+        # resume.json en dernier : sa présence dit que l'essai est complet (scripts/rapatrier_pi.py).
         resume = resumer(pilote)
-        with open(os.path.join(args.sortie, "resume.json"), "w") as f:
+        with open(os.path.join(args.sortie, "resume.json"), "w", encoding="utf-8") as f:
             json.dump(resume, f, indent=1, ensure_ascii=False)
-        print("Résumé :", json.dumps(resume, ensure_ascii=False), flush=True)
+        try:
+            print("Résumé :", json.dumps(resume, ensure_ascii=False), flush=True)
+            print(f"Journaux de cet essai : {args.sortie}", flush=True)
+        except OSError:
+            pass                                 # terminal déjà fermé (SIGHUP) : les fichiers sont écrits
 
 
 if __name__ == "__main__":

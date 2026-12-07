@@ -4,7 +4,10 @@ journal_cameras.csv) : pour chaque cible, le robot l'a-t-il dépassée, et
 a-t-il reculé ensuite ? Marche en simulation (on y connaît la vraie pose) et
 sur le vrai robot (on n'a que la pose estimée et les consignes).
 
-  python -m scripts.analyser_pilotage --dossier donnees/pilotage
+  python -m scripts.analyser_pilotage                  # le dernier essai de donnees/pilotage/
+  python -m scripts.analyser_pilotage --dossier donnees/pilotage/2026-12-07_09h12m05_bleu
+
+(Tous les essais d'un coup, une ligne par essai : scripts/tableau_essais.py.)
 
 Par cible (le long de la ligne départ -> cible) :
   - dépassement : de combien le robot est allé au-delà de la cible (mm) ;
@@ -112,8 +115,15 @@ def analyser(dossier):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dossier", default=os.path.join(os.path.dirname(__file__), "..", "donnees", "pilotage"))
+    ap.add_argument("--dossier", default=None,
+                    help="dossier d'un essai (défaut : le plus récent de donnees/pilotage/)")
     args = ap.parse_args()
+    if args.dossier is None:
+        from tapis.essais import DOSSIER_PILOTAGE, dernier_essai
+        args.dossier = dernier_essai(DOSSIER_PILOTAGE)
+        if args.dossier is None:
+            raise SystemExit(f"Aucun essai dans {DOSSIER_PILOTAGE}.")
+        print("Essai :", args.dossier)
     resultats, resume = analyser(args.dossier)
     print(f"{'cible':>14} {'long.':>6} {'durée':>6} {'dépasse':>8} {'recul':>6} {'inv.':>4} {'err. vraie':>10} {'err. est.':>9}")
     for r in resultats:

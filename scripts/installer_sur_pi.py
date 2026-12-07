@@ -7,27 +7,35 @@ Installe sur le Pi les fichiers de code qui ont changé dans git, sans jamais
   python -m scripts.installer_sur_pi             # sauvegarde, copie, tests
 
 Ce qu'il fait :
-  1. liste les fichiers modifiés entre `--base` (le commit supposé installé
-     sur le Pi : 454e8a7, état du 01/12) et l'état actuel du dossier ;
+  1. liste les fichiers modifiés entre `--base` (le commit installé sur le
+     Pi : lu dans ~/localisation_tapis/VERSION.json, que cet installateur
+     écrit depuis le 07/12/2026 ; à défaut 99654de, installé le 03/12) et
+     l'état actuel du dossier ;
   2. compare chaque fichier du Pi à la version de base (fins de ligne
      ignorées) : si le Pi a une version différente (modifiée sur place),
      il S'ARRÊTE sans rien copier ;
   3. sauvegarde les fichiers remplacés dans ~/sauvegardes/<nom>/ sur le Pi ;
   4. copie les fichiers (jamais config/, sauf les fichiers de config
      nouveaux et absents du Pi ; jamais donnees/) ;
-  5. lance les tests sur le Pi (python3 -m pytest -q tests).
+  5. écrit ~/localisation_tapis/VERSION.json (commit installé, date,
+     empreinte du code) : scripts/piloter.py le recopie dans le infos.json
+     de chaque essai, et la prochaine installation part de ce commit ;
+  6. lance les tests sur le Pi (python3 -m pytest -q tests).
 Il ne lance rien qui fasse bouger le robot.
 """
 
 import argparse
 import datetime
 import hashlib
+import json
 import os
 import subprocess
 import sys
 
 RACINE = os.path.join(os.path.dirname(__file__), "..")
 DOSSIER_PI = "~/localisation_tapis"
+# Commit installé sur le Pi le 03/12/2026 (étape 16), avant que VERSION.json existe.
+BASE_PAR_DEFAUT = "99654de"
 
 SCRIPT_EMPREINTES = r'''
 import hashlib, os, sys
@@ -55,13 +63,49 @@ def ssh(hote, commande, entree=None, verifier=True):
     return r
 
 
+def base_installee(hote):
+    """Commit noté dans VERSION.json sur le Pi, sinon BASE_PAR_DEFAUT."""
+    r = ssh(hote, f"cat {DOSSIER_PI}/VERSION.json", verifier=False)
+    try:
+        commit = json.loads(r.stdout)["commit"]
+        print(f"Version installée sur le Pi (VERSION.json) : {commit}")
+        return commit
+    except (ValueError, KeyError, TypeError):
+        if r.returncode == 255:
+            raise SystemExit(f"Pi injoignable ({hote}) : PC et Pi sur le partage iPhone ?")
+        print(f"Pas de VERSION.json sur le Pi : je pars de {BASE_PAR_DEFAUT} (installé le 03/12/2026).")
+        return BASE_PAR_DEFAUT
+
+
+def noter_version(hote, base):
+    """Écrit VERSION.json sur le Pi : commit du dossier du PC (et les
+    fichiers de code modifiés sans commit), date, empreinte du code du Pi."""
+    commit = git("rev-parse", "--short=7", "HEAD").decode().strip()
+    modifs = [l[3:] for l in git("status", "--porcelain", "--untracked-files=all").decode().splitlines()
+              if l[3:].startswith(("tapis/", "jeu/", "scripts/"))]
+    r = ssh(hote, f"cd {DOSSIER_PI} && python3 -c 'from tapis.essais import empreinte_code; print(empreinte_code())'",
+            verifier=False)
+    v = {"commit": commit, "branche": git("rev-parse", "--abbrev-ref", "HEAD").decode().strip(),
+         "installe_le": datetime.datetime.now().isoformat(timespec="seconds"), "base_precedente": base,
+         "empreinte_code": r.stdout.strip() if r.returncode == 0 else None}
+    if modifs:
+        v["modifie_sans_commit"] = modifs
+    ssh(hote, f"cat > {DOSSIER_PI}/VERSION.json", entree=json.dumps(v, indent=1, ensure_ascii=False) + "\n")
+    print(f"Version notée sur le Pi : {commit}" + (" (avec des modifications sans commit)" if modifs else ""))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hote", default="robotx@172.20.10.7")
-    ap.add_argument("--base", default="454e8a7", help="commit git supposé installé sur le Pi (vérifié fichier par fichier)")
+    ap.add_argument("--base", default=None,
+                    help="commit git installé sur le Pi (défaut : celui de VERSION.json sur le Pi, sinon "
+                         f"{BASE_PAR_DEFAUT}) ; vérifié fichier par fichier")
     ap.add_argument("--essai", action="store_true", help="comparer seulement, ne rien copier")
     ap.add_argument("--nom", default=None, help="nom du dossier de sauvegarde sur le Pi")
     args = ap.parse_args()
+    if args.base is None:
+        print(f"Lecture de la version installée sur le Pi ({args.hote})…", flush=True)
+        args.base = base_installee(args.hote)
 
     modifies = [f for f in git("diff", "--name-only", args.base, "--").decode().split() if f]
     modifies += [f for f in git("ls-files", "--others", "--exclude-standard").decode().split() if f]
@@ -107,6 +151,8 @@ def main():
                          + ", ".join(conflits) + ". Rapatrie-les d'abord.")
     if not a_copier:
         print("\nRien à copier.")
+        if not args.essai:
+            noter_version(args.hote, args.base)
         return
     if args.essai:
         print(f"\nEssai seulement : {len(a_copier)} fichier(s) seraient copiés, {len(a_sauver)} sauvegardés.")
@@ -125,6 +171,7 @@ def main():
         if r.returncode != 0:
             raise SystemExit(f"Échec de la copie de {f} : {r.stderr.strip()}")
     print(f"Copiés : {len(a_copier)} fichier(s).")
+    noter_version(args.hote, args.base)
     print("Tests sur le Pi…", flush=True)
     r = ssh(args.hote, f"cd {DOSSIER_PI} && python3 -m pytest -q tests 2>&1 | tail -3", verifier=False)
     print(r.stdout.strip())
