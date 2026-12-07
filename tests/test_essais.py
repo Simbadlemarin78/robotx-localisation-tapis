@@ -318,3 +318,26 @@ def test_nom_local_des_vieux_dossiers():
     assert rapatrier_pi.nom_local(e) == "2026-12-03_15h00m00_pi_pilotage"
     e = {"rel": "match1", "fichiers": {}, "infos": {"dossier": "match1", "debut": "2026-12-07T09:12:05"}}
     assert rapatrier_pi.nom_local(e) == "2026-12-07_09h12m05_match1"
+
+
+def test_ssh_et_scp_sans_clavier(monkeypatch, tmp_path):
+    """ssh et scp ne lisent jamais le clavier : sous Windows, lancé depuis un
+    PowerShell, ssh attendait une touche avant de rendre la main (installation
+    bloquée le 07/12/2026)."""
+    from scripts import installer_sur_pi
+    appels = []
+
+    def faux_run(cmd, **kw):
+        appels.append((cmd[0], kw))
+        return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+    monkeypatch.setattr(subprocess, "run", faux_run)
+    installer_sur_pi.ssh("robotx@0.0.0.0", "cat VERSION.json")
+    installer_sur_pi.ssh("robotx@0.0.0.0", "python3 -", entree="print(1)")
+    pi = rapatrier_pi.PiSSH("robotx@0.0.0.0")
+    pi._ssh("ls")
+    pi.copier(".", ["a.csv"], str(tmp_path))
+    for programme, kw in appels:
+        assert kw.get("input") is not None or kw.get("stdin") is subprocess.DEVNULL, (programme, kw)
+    assert appels[1][1]["input"] == "print(1)"
+    assert [p for p, _ in appels] == ["ssh", "ssh", "ssh", "scp"]

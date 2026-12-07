@@ -42,6 +42,8 @@ import subprocess
 import sys
 import time
 
+from scripts.installer_sur_pi import sans_clavier
+
 RACINE = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 RETOURS_PI = os.path.normpath(os.path.join(RACINE, "..", "..", "retours_pi"))
 HOTE = "robotx@172.20.10.7"
@@ -115,8 +117,8 @@ class PiSSH:
 
     def _ssh(self, commande, entree=None, timeout=30):
         return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", self.hote, commande],
-                              input=entree, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=timeout)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, **sans_clavier(entree))
 
     def lister(self):
         """Contenu du Pi (dict de SCRIPT_LISTE), None si injoignable."""
@@ -137,7 +139,8 @@ class PiSSH:
         sources = [f"{self.hote}:{self.dossier}/{rel_distant}/{n}".replace("/./", "/") for n in noms]
         try:
             r = subprocess.run(["scp", "-q", "-p", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", *sources,
-                                destination + os.sep], capture_output=True, text=True, timeout=300)
+                                destination + os.sep], capture_output=True, text=True, timeout=300,
+                               stdin=subprocess.DEVNULL)
         except (subprocess.TimeoutExpired, OSError) as e:
             dire(f"copie impossible ({e})")
             return False

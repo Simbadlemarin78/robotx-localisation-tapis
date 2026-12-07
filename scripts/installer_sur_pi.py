@@ -55,9 +55,23 @@ def git(*args):
     return subprocess.run(["git", *args], cwd=RACINE, capture_output=True, check=True).stdout
 
 
-def ssh(hote, commande, entree=None, verifier=True):
-    r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", hote, commande],
-                       input=entree, capture_output=True, text=True, encoding="utf-8", errors="replace")
+def sans_clavier(entree):
+    """Arguments de subprocess.run pour ssh et scp : sans rien à envoyer, leur
+    entrée est vide (DEVNULL). Sinon, lancés depuis un PowerShell, ils lisent
+    le clavier : sous Windows, ssh attend alors une touche avant de rendre la
+    main, même quand la commande est finie sur le Pi (installation bloquée
+    le 07/12/2026)."""
+    return {"input": entree} if entree is not None else {"stdin": subprocess.DEVNULL}
+
+
+def ssh(hote, commande, entree=None, verifier=True, timeout=120):
+    try:
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", hote, commande],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                           **sans_clavier(entree))
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"Le Pi ne répond plus ({commande[:60]}…) au bout de {timeout} s : PC et Pi toujours "
+                         "sur le partage iPhone ? Relance l'installation.")
     if verifier and r.returncode != 0:
         raise SystemExit(f"Échec sur le Pi ({commande[:60]}…) : {r.stderr.strip() or r.stdout.strip()}")
     return r
@@ -167,13 +181,15 @@ def main():
         ssh(args.hote, f"cd {DOSSIER_PI} && mkdir -p {' '.join(dossiers)}")
     for f in a_copier:
         r = subprocess.run(["scp", "-q", "-o", "BatchMode=yes", os.path.join(RACINE, f),
-                            f"{args.hote}:{DOSSIER_PI}/{f}"], capture_output=True, text=True)
+                            f"{args.hote}:{DOSSIER_PI}/{f}"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL)
         if r.returncode != 0:
             raise SystemExit(f"Échec de la copie de {f} : {r.stderr.strip()}")
     print(f"Copiés : {len(a_copier)} fichier(s).")
     noter_version(args.hote, args.base)
     print("Tests sur le Pi…", flush=True)
-    r = ssh(args.hote, f"cd {DOSSIER_PI} && python3 -m pytest -q tests 2>&1 | tail -3", verifier=False)
+    r = ssh(args.hote, f"cd {DOSSIER_PI} && python3 -m pytest -q tests 2>&1 | tail -3", verifier=False,
+            timeout=900)
     print(r.stdout.strip())
     if "failed" in r.stdout or "error" in r.stdout.lower():
         sys.exit(1)
