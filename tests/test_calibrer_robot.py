@@ -243,3 +243,65 @@ def test_installer_sans_crabe_ni_avant_ni_maintenant(calibration, tmp_path):
     roues, journal = installer_dans(tmp_path, avec_crabe(calibration, (0.79, 0.45)))
     assert roues["facteur_crabe"] is None and roues["origine_crabe"] is None
     assert any("PAS corrigé" in l for l in journal.lignes)
+
+
+def test_depart_vu_robot_pas_a_sa_place():
+    """07/12/2026 : --depart 1000 1000 0, robot posé au centre. La pose de
+    départ vue par la caméra (premier arrêt, ou amorçage par les tags) sert à
+    la passe suivante, et le rapport le dit."""
+    from scripts.calibrer_en_roulant import depart_vu, ecart_depart, phrase_ecart_depart
+    vrai, donne = (1520.0, 995.0, 2.0), (1000.0, 1000.0, 0.0)
+    cam = camera("avant", 1, 1.4, 144.0)
+    vu = depart_vu(poses_vues(cam, robot=vrai), cam.montage, donne)
+    assert vu == pytest.approx(vrai, abs=1e-6)
+    # Sans image au premier arrêt : d'après l'amorçage, dont le montage met
+    # l'écart de position du robot dans x et y (caméra vue au même endroit).
+    sans_arret0 = [p for p in poses_vues(cam, robot=vrai) if p[1] != "arret0"]
+    c0, s0 = math.cos(math.radians(donne[2])), math.sin(math.radians(donne[2]))
+    xc, yc, _ = poses_vues(cam, robot=vrai)[0][2].values()
+    dx, dy = xc - donne[0], yc - donne[1]
+    amorce = Montage(hauteur_mm=330, inclinaison_deg=33, lacet_deg=vrai[2] + 1.4 - donne[2],
+                     x_mm=c0 * dx + s0 * dy, y_mm=-s0 * dx + c0 * dy)
+    assert depart_vu(sans_arret0, cam.montage, donne, amorce) == pytest.approx(vrai, abs=1e-6)
+    assert depart_vu(sans_arret0, cam.montage, donne) is None
+    d_mm, d_deg = ecart_depart(vu, donne)
+    assert d_mm == pytest.approx(520.0, abs=0.1) and d_deg == pytest.approx(2.0)
+    assert "(1000, 1000, cap 0°)" in phrase_ecart_depart(vu, donne) and "52 cm" in phrase_ecart_depart(vu, donne)
+
+
+def test_phrase_depart():
+    from scripts.calibrer_robot import phrase_depart
+    assert phrase_depart((1500, 1000, 0)) == "Robot au centre de la table (1500, 1000), avant vers le côté bleu"
+    assert "100 cm du bord de la table côté jaune, au milieu dans la largeur" in phrase_depart((1000, 1000, 0))
+    assert phrase_depart((2750, 1000, 180)).endswith("25 cm du bord de la table côté bleu, au milieu dans la "
+                                                     "largeur, avant vers le côté jaune")
+
+
+def test_conseil_camera_sans_images_suit_le_depart(calibration):
+    calibration["meta"]["depart"] = [1000.0, 1000.0, 0.0]
+    calibration["erreurs"] = {"avant": "avant (connecteur 1) : seulement 0 images reconnues sur 179."}
+    conseils = " ".join(str(x) for x in controler(calibration))
+    assert "100 cm du bord de la table côté jaune" in conseils and "au centre de la table" not in conseils
+
+
+def test_suiveur_suit_la_pose_predite_tant_qu_il_ne_reconnait_rien():
+    """Sans aucune image reconnue, la recherche suit la pose prédite (vitesses
+    de l'Arduino) au lieu de rester au départ (caméra arrière, 07/12/2026)."""
+    import types
+    from tapis.suivi import Suiveur
+    cherche = []
+
+    class FauxLocalisateur:
+        def localiser(self, image, depart, garder_debug=False):
+            cherche.append(depart)
+            vu = image is not None
+            return types.SimpleNamespace(succes=vu, pose=depart, n_inliers=50, raison="")
+
+    s = Suiveur(FauxLocalisateur(), pose_initiale=lambda t: (1000.0 + 100.0 * t, 1000.0, 0.0))
+    for t in (0.0, 1.0, 2.0):
+        assert not s.traiter(None, t).accepte
+    assert [d[0] for d in cherche] == [1000.0, 1100.0, 1200.0]
+    assert s.traiter("image", 3.0).accepte and s.derniere == (3.0, (1300.0, 1000.0, 0.0))
+    fixe = Suiveur(FauxLocalisateur(), pose_initiale=(1000.0, 1000.0, 0.0))
+    fixe.traiter(None, 0.0), fixe.traiter(None, 5.0)
+    assert cherche[-2:] == [(1000.0, 1000.0, 0.0)] * 2
