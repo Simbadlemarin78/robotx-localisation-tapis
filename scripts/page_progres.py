@@ -32,8 +32,8 @@ RECHARGE_S = 30
 GROUPES = [
     ("Dépassement", ["depassees_pct", "depassement_moy_mm", "depassement_max_mm", "recul_max_mm"]),
     ("Arrivée", ["atteintes_pct", "erreur_cam_med_mm", "erreur_cam_p90_mm", "arrivees_5mm_pct", "fin_approche_s"]),
-    ("Vitesse et accélération", ["vitesse_consigne_max", "vitesse_estimee_max", "acceleration_max", "freinage_max",
-                                 "vmax_reglee"]),
+    ("Vitesse et accélération", ["vitesse_consigne_max", "vitesse_estimee_max", "acceleration_max",
+                                 "acceleration_estimee_max", "freinage_max", "freinage_estime_max", "vmax_reglee"]),
     ("Match", ["score", "fin_partie_s", "derniere_pose_s", "poses"]),
     ("Caméras", ["reco_avant_pct", "reco_arriere_pct", "tours_pose_pct", "tours_par_s", "ecart_cameras_mm",
                  "innovation_med_mm"]),
@@ -45,6 +45,7 @@ GROUPES = [
 OBJECTIFS = {"erreur_cam_med_mm": 5.0, "erreur_cam_p90_mm": 5.0, "depassement_max_mm": 5.0}
 DECIMALES = {"score": 0, "poses": 0, "episodes_perdu": 0, "recalages": 0, "cibles": 0, "vmax_reglee": 0,
              "vitesse_consigne_max": 0, "vitesse_estimee_max": 0, "acceleration_max": 0, "freinage_max": 0,
+             "acceleration_estimee_max": 0, "freinage_estime_max": 0,
              "fin_approche_s": 2, "trou_max_s": 2, "glissement_crabe": 3}
 UNITES = ("mm/s²", "mm/s", "mm", "%", "s", "points")
 COMPAREES = {cle for cle, _, _, _ in INDICATEURS_VERSION}
