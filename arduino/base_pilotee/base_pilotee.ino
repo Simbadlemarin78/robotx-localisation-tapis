@@ -30,9 +30,15 @@ const float L_MM          = 226.0;  // demi-empattement avant-arrière + demi-vo
                                     // la suspension arrière provisoire (08/12/2026), roues à 202 mm
                                     // (avant-arrière) et 250 mm (gauche-droite) de centre à centre
                                     // -> 101 + 125. Avant : 219,5 (204 × 235, base rigide du 07/12).
-const float V_MAX_MM_S    = 600.0;  // plafond de sécurité, quelle que soit la consigne
+const float V_MAX_MM_S    = 1000.0; // plafond de sécurité, quelle que soit la consigne (600 avant le 08/12/2026 ;
+                                    // la vraie limite est maintenant le plafond par roue, ROUE_MAX_PAS_S)
 const float W_MAX_RAD_S   = 3.0;
-const float ACCEL_MM_S2   = 500.0;  // rampe d'accélération en translation
+const float ACCEL_MM_S2   = 2000.0; // rampe d'accélération en translation (500 avant le 08/12/2026). C'est le Pi
+                                    // qui règle l'accélération (piloter --accel, curseur de la page) ; cette
+                                    // rampe ne sert plus qu'à adoucir un ordre brusque (STOP, plus de consigne).
+const float ROUE_MAX_PAS_S = 6500.0; // plafond par roue ≈ 820 mm/s (9 500 avant le 08/12/2026) : au-delà de
+                                    // ~800 mm/s les moteurs décrochent (essai du 08/12 14h16). Le Pi plafonne
+                                    // déjà à --roue-max (700 mm/s) ; ceci n'est qu'une sécurité.
 const float ACCEL_RAD_S2  = 4.0;    // rampe en rotation
 const unsigned long CHIEN_DE_GARDE_MS = 200;
 const unsigned long COUPURE_APRES_MS  = 2000;
@@ -86,7 +92,7 @@ void demarrerInterruption() {
 // ---------- État ----------
 float vxCible = 0, vyCible = 0, wCible = 0;   // consigne reçue (mm/s, mm/s, rad/s)
 float vx = 0, vy = 0, w = 0;                  // vitesse appliquée (après rampes)
-float echelleRoues = 1.0;                     // < 1 si une roue a atteint 9 500 pas/s
+float echelleRoues = 1.0;                     // < 1 si une roue a atteint ROUE_MAX_PAS_S
 unsigned long tConsigne = 0;                  // dernière consigne valide (ms)
 unsigned long tArret = 0;                     // début de l'immobilité (ms)
 bool actifs = false;                          // drivers alimentés
@@ -119,10 +125,10 @@ void appliquerVitesses() {
     roue[i] = mm_s * pasParMm();
     if (fabs(roue[i]) > maxPas) maxPas = fabs(roue[i]);
   }
-  // Une roue ne dépasse jamais 9 500 pas/s. Si l'une d'elles y arrive, on
+  // Une roue ne dépasse jamais ROUE_MAX_PAS_S. Si l'une d'elles y arrive, on
   // ralentit les QUATRE roues dans la même proportion : le robot garde sa
   // direction (en diagonale, deux roues tournent à √2 fois la vitesse du robot).
-  float echelle = maxPas > 9500.0 ? 9500.0 / maxPas : 1.0;
+  float echelle = maxPas > ROUE_MAX_PAS_S ? ROUE_MAX_PAS_S / maxPas : 1.0;
   echelleRoues = echelle;
   for (int i = 0; i < 4; i++) {
     float p = roue[i] * echelle;

@@ -11,7 +11,12 @@ Pipeline (approche de Ludovic, Robotronik / Bidulab, réimplémentée) :
   5. RANSAC (estimateAffinePartial2D : rotation, translation, échelle) ;
   6. trois rejets : trop peu d'inliers, échelle hors [0,9 ; 1,1],
      inliers trop regroupés ;
-  7. pose du robot à partir de la transformation (voir reperes.py).
+  7. pose du robot à partir de la transformation (voir reperes.py) ;
+  8. stabilisation (tapis/stabilisation.py) : inclinaison et roulis de la
+     caméra mesurés sur les inliers et corrigés dans la pose, puis les
+     appariements rejetés par la similitude (souvent les points lointains,
+     les plus décalés quand la caméra penche) sont repris s'ils tombent
+     maintenant juste.
 """
 
 import math
@@ -26,6 +31,7 @@ from .carte import features_carte
 from .features import apparier, creer_akaze, detecter
 from .redressement import Redresseur
 from .reperes import pixel_carte_vers_table, pose_depuis_transformation, robot_vers_table, table_vers_pixel_carte
+from .stabilisation import Stabilisateur
 
 
 @dataclass
@@ -46,18 +52,25 @@ class Resultat:
     # table. C'est ce qui permet de fusionner plusieurs caméras (tapis/fusion.py).
     points_robot: np.ndarray = None
     points_table: np.ndarray = None
+    # Stabilisation (tapis/stabilisation.py) : None si coupée ; sinon un objet
+    # Stabilisation (inclinaison_deg, roulis_deg mesurés, appliquee, raison).
+    stabilisation: object = None
 
 
 class Localisateur:
     def __init__(self, carte_grille, camera, montage, mm_par_px=None, dossier_cache=None,
-                 marge_fenetre_mm=None, ajustement=None):
+                 marge_fenetre_mm=None, ajustement=None, stabilisation=None):
         # None = valeur de parametres.py, lue à la construction.
         mm_par_px = P.GRILLE_MM_PAR_PX if mm_par_px is None else mm_par_px
         marge_fenetre_mm = P.FENETRE_MARGE_MM if marge_fenetre_mm is None else marge_fenetre_mm
         ajustement = P.AJUSTEMENT_FINAL if ajustement is None else ajustement
+        # Stabilisation coupée pour la calibration : elle mesure le montage fixe,
+        # et tapis/calibration.py retrouve les pixels avec le montage supposé.
+        self.stabilisation = P.STABILISATION if stabilisation is None else bool(stabilisation)
         self.s = float(mm_par_px)
         self.carte = carte_grille
         self.redresseur = Redresseur(camera, montage, mm_par_px=self.s)
+        self.stabilisateur = Stabilisateur(montage, camera.K[0, 0], self.s)
         self.akaze = creer_akaze()
         self.points_carte = features_carte(carte_grille, self.s, dossier_cache)
         # Piège Ludovic : si la carte n'a pas de points, la fenêtre est
@@ -103,6 +116,7 @@ class Localisateur:
 
         redressee = self.redresseur.redresser(image)
         t["redressement"] = time.perf_counter()
+        self.stabilisateur.image_suivante()
 
         pts_img = detecter(self.akaze, redressee, self.redresseur.masque_detection)
         t["detection"] = time.perf_counter()
@@ -175,8 +189,43 @@ class Localisateur:
         xt, yt = pixel_carte_vers_table(dst_in[:, 0], dst_in[:, 1], self.s)
         res.points_robot = np.stack([Xr, Yr], axis=1)
         res.points_table = np.stack([xt, yt], axis=1)
+        if self.stabilisation:
+            self._stabiliser(res, src, dst)
         res.succes = True
         return res
+
+    def _stabiliser(self, res, src, dst):
+        """Corrige res (pose, points_robot, points_table) de l'inclinaison et du
+        roulis de la caméra mesurés sur cette image."""
+        stab = self.stabilisateur
+        st = stab.estimer(res.points_robot, res.points_table)
+        res.stabilisation = st
+        if not st.appliquee:
+            return
+        if not st.mesuree:                     # correction précédente appliquée telle quelle
+            res.pose, res.points_robot = st.pose, st.points_robot
+            return
+        # Seconde passe : tous les appariements, remis au sol avec la caméra
+        # corrigée ; on garde ceux qui tombent à moins de la tolérance du
+        # RANSAC (ou de 2,5 fois leur précision, pour les points lointains).
+        Xa, Ya = self.redresseur.grille.pixel_vers_robot(src[:, 0], src[:, 1])
+        xa, ya = pixel_carte_vers_table(dst[:, 0], dst[:, 1], self.s)
+        A, B = np.stack([Xa, Ya], axis=1), np.stack([xa, ya], axis=1)
+        di, dr = math.radians(st.inclinaison_deg), math.radians(st.roulis_deg)
+        Q = stab.sol(stab.rayons(A), di, dr)
+        px, py = robot_vers_table(Q[:, 0], Q[:, 1], st.pose)
+        err = np.hypot(px - B[:, 0], py - B[:, 1])
+        tol = np.maximum(P.RANSAC_TOLERANCE_MM, 2.5 * stab.sigmas(A))
+        garde = np.isfinite(err) & (err < tol)
+        if garde.sum() > len(res.points_robot):
+            st2 = stab.estimer(A[garde], B[garde], depart=(di, dr))
+            if st2.mesuree:
+                st2.residu_avant_mm = st.residu_avant_mm      # avant correction : celui des inliers du RANSAC
+                st, res.points_table = st2, B[garde]
+                res.stabilisation = st
+        res.pose = st.pose
+        res.points_robot = st.points_robot
+        stab.retenir(st)
 
     @staticmethod
     def _durees(t0, t):

@@ -58,17 +58,33 @@ ARRET = 1.5                     # s
 # 03/12/2026 le glissement est à peu près le même de 75 à 600 mm/s (0,78 à 0,83).
 V_CRABE = 150.0                 # mm/s
 DISTANCE_CRABE = 400.0          # mm
+# Rampes des consignes, faites ici : celles de l'Arduino jusqu'au 08/12/2026.
+# Depuis, l'Arduino accélère à 2 000 mm/s² (c'est piloter qui règle
+# l'accélération des matchs) ; la calibration garde ses démarrages doux, sans
+# glissement ni décrochage, pour que ses mesures restent comparables.
+RAMPE_MM_S2 = 500.0
+RAMPE_RAD_S2 = 4.0
 
 
 def sequence():
-    """(nom, vx, vy, w, durée). Les rampes de l'Arduino (500 mm/s², 4 rad/s²)
-    gardent la distance et l'angle : vitesse × durée."""
+    """(nom, vx, vy, w, durée). Les rampes (RAMPE_MM_S2, RAMPE_RAD_S2),
+    symétriques, gardent la distance et l'angle : vitesse × durée."""
     return [("arret0", 0, 0, 0, ARRET),
             ("avance", V, 0, 0, DISTANCE / V), ("arret1", 0, 0, 0, ARRET),
             ("rotation", 0, 0, W, 2 * math.pi / W), ("arret2", 0, 0, 0, ARRET),
             ("recul", -V, 0, 0, DISTANCE / V), ("arret3", 0, 0, 0, ARRET),
             ("crabe_gauche", 0, V_CRABE, 0, DISTANCE_CRABE / V_CRABE), ("arret4", 0, 0, 0, ARRET),
             ("crabe_droite", 0, -V_CRABE, 0, DISTANCE_CRABE / V_CRABE), ("arret5", 0, 0, 0, ARRET)]
+
+
+def rampe(actuelle, cible, dt):
+    """Consigne qui va de `actuelle` vers `cible` à RAMPE_MM_S2 (sur le vecteur
+    vitesse, comme l'Arduino : la direction est gardée) et RAMPE_RAD_S2."""
+    dvx, dvy = cible[0] - actuelle[0], cible[1] - actuelle[1]
+    n, pas = math.hypot(dvx, dvy), RAMPE_MM_S2 * dt
+    vx, vy = (cible[0], cible[1]) if n <= pas else (actuelle[0] + dvx * pas / n, actuelle[1] + dvy * pas / n)
+    dw = max(-RAMPE_RAD_S2 * dt, min(RAMPE_RAD_S2 * dt, cible[2] - actuelle[2]))
+    return vx, vy, actuelle[2] + dw
 
 
 def main():
@@ -158,14 +174,16 @@ def main():
     if not args.simulation:
         input("Entrée pour démarrer...")
     t_image = -1.0
+    consigne = (0.0, 0.0, 0.0)
     try:
         for nom, vx, vy, w, duree in sequence():
             t0 = maintenant()
             phases.append({"nom": nom, "debut": t0, "vx": vx, "vy": vy, "w": w})
             print(f"  {nom}", flush=True)
             while maintenant() - t0 < duree:
-                if vx or vy or w:
-                    robot.envoyer(vx, vy, w)
+                consigne = rampe(consigne, (vx, vy, w), PERIODE)
+                if any(consigne):
+                    robot.envoyer(*consigne)
                 else:
                     robot.arreter()
                 attendre(PERIODE)

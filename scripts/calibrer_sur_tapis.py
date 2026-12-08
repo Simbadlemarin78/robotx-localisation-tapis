@@ -47,7 +47,7 @@ def un_tour(images, carte, champ, hauteur, inclinaison):
     h_img, w_img = images[0].shape
     cam = ModeleCamera.depuis_champ("video", w_img, h_img, champ)
     m = Montage(hauteur_mm=hauteur, inclinaison_deg=inclinaison, x_mm=0.0, y_mm=0.0)
-    loc = Localisateur(carte, cam, m, dossier_cache=DONNEES)
+    loc = Localisateur(carte, cam, m, dossier_cache=DONNEES, stabilisation=False)   # mesure le montage
     obj, img = [], []
     for g in images:
         r = loc.localiser(g, None, garder_debug=True)

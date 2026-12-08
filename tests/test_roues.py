@@ -171,3 +171,29 @@ def test_robot_qui_glisse_fait_ce_qu_on_demande(corriger):
         glissement = 0.96 if consigne[0] else 0.94
         assert fait == pytest.approx(demande if corriger else demande * glissement, rel=1e-3)
         assert estime == pytest.approx(fait if corriger else fait / glissement, rel=1e-3)
+
+
+class Enregistreur:
+    def __init__(self):
+        self.envoye = None
+
+    def envoyer(self, vx, vy, w):
+        self.envoye = (vx, vy, w)
+
+
+def test_plafond_par_roue():
+    """Aucune roue au-delà de roue_max : les trois vitesses sont réduites
+    ensemble (le robot garde sa direction) ; en dessous, rien ne change."""
+    bas = Enregistreur()
+    r = RouesCorrigees(bas, 1.0, 1.0, 0.7, roue_max_mm_s=700.0, l_mm=226.0)
+    r.envoyer(600.0, 0.0, 0.0)                              # tout droit, sous le plafond
+    assert bas.envoye == pytest.approx((600.0, 0.0, 0.0)) and r.echelle == 1.0
+    r.envoyer(400.0, 400.0, 0.0)                            # diagonale : 400 + 400 / 0,7 = 971 mm/s par roue
+    vx, vy, w = bas.envoye
+    assert abs(vx) + abs(vy) + 226.0 * abs(w) == pytest.approx(700.0)
+    assert vy / vx == pytest.approx(1 / 0.7)                # même direction
+    r.envoyer(300.0, 0.0, 1.5)                              # rotation comprise : 300 + 226 × 1,5 = 639 : passe
+    assert bas.envoye == pytest.approx((300.0, 0.0, 1.5))
+    sans = RouesCorrigees(Enregistreur(), 1.0, 1.0, 0.7)
+    sans.envoyer(400.0, 400.0, 0.0)
+    assert sans.robot.envoye == pytest.approx((400.0, 400.0 / 0.7, 0.0))
