@@ -248,8 +248,9 @@ def rapatrier_essais(pi, liste, destination, index):
                 continue
         if not complet:
             with open(os.path.join(tmp, "INCOMPLET.txt"), "w", encoding="utf-8") as fh:
-                fh.write("Pas de resume.json sur le Pi : programme arrêté brutalement (coupure, kill -9) ? "
-                         "Journaux peut-être absents.\n")
+                fh.write("Pas de resume.json sur le Pi : programme arrêté brutalement (Pi éteint sans Ctrl+C, "
+                         "coupure, kill -9) ? Depuis le 08/12/2026, piloter écrit ses journaux toutes les 5 s : "
+                         "seules les dernières secondes manquent. Avant, les journaux sont absents.\n")
         final = os.path.join(destination, nom)
         k = 2
         while os.path.exists(final):

@@ -59,10 +59,15 @@ au bout de 200 ms et coupe les moteurs au bout de 2 s.
 
 Journaux : chaque lancement écrit dans un dossier neuf, jamais écrasé
 (tapis/essais.py), par exemple donnees/pilotage/2026-12-07_09h12m05_bleu/ :
-infos.json dès le départ (options, version du code, calibration), puis à la
-fin journal_pilotage.csv, journal_cameras.csv, arrivees.json, partie.json et
-en dernier resume.json. --nom ajoute un mot au nom du dossier ; --sortie
-choisit le dossier (s'il contient déjà un essai, un dossier daté à côté).
+infos.json dès le départ (options, version du code, calibration), puis
+journal_pilotage.csv, journal_cameras.csv, arrivees.json et partie.json
+complétés toutes les SAUVEGARDE_S secondes (depuis le 08/12/2026 : un match
+a été perdu, Pi éteint avant Ctrl+C), et à l'arrêt resume.json en dernier.
+Une coupure ne perd plus que les dernières secondes. Avec --jeu, chaque
+nouveau match (« Démarrer » sur la page) ouvre un nouveau dossier : le match
+d'avant y est terminé (resume.json) comme par un Ctrl+C.
+--nom ajoute un mot au nom du dossier ; --sortie choisit le dossier (s'il
+contient déjà un essai, un dossier daté à côté).
 Sur le PC, scripts/rapatrier_pi.py les copie dans CodePi/retours_pi/ et
 scripts/tableau_essais.py en fait un tableau, une ligne par essai.
 
@@ -75,6 +80,7 @@ défaut (image datée à sa réception), --estimateur simple l'ancien estimateur
 """
 
 import argparse
+import copy
 import csv
 import datetime
 import json
@@ -110,6 +116,7 @@ from tapis.suivi import INLIERS_MIN_RECHERCHE_GLOBALE, SAUT_MAX_DEG, SAUT_MAX_MM
 DONNEES = os.path.join(os.path.dirname(__file__), "..", "donnees")
 PAGE = os.path.join(os.path.dirname(__file__), "..", "tapis", "interface_pilotage.html")
 FREQUENCE_COMMANDE = 50.0
+SAUVEGARDE_S = 5.0                # journaux complétés sur la carte SD toutes les 5 s
 VMAX_PAGE = 1000.0                # mm/s : plus haut que --roue-max ne sert qu'en ligne droite
 ACCEL_PAGE = 2000.0               # mm/s² : la rampe de l'Arduino (ACCEL_MM_S2) ; limitée encore par
                                   # ce que l'Arduino annonce (Pilote.accel_limite)
@@ -184,6 +191,8 @@ class Pilote:
         self.instants_mesure = []
         self.cond_jpeg = threading.Condition()
         self.journal, self.arrivees, self.journal_cameras = [], [], []
+        self.journaux = None           # Journaux du dossier en cours (main)
+        self.match_dans_dossier = False  # un match a déjà commencé dans ce dossier
         self.derniere_fusion = {}
         self.calculs_ms = []
 
@@ -561,7 +570,9 @@ class Pilote:
                 return
             if self.partie is not None and self.args.demarrer_partie:
                 if self.partie.etat == "pret" and pose is not None and self.partie.t0 is None:
-                    self.partie.demarrer(duree_match=self.args.duree_match)
+                    self.avant_match()
+                    if self.partie.demarrer(duree_match=self.args.duree_match):
+                        self.match_dans_dossier = True
                 elif self.partie.etat == "finie":
                     print(f"Partie finie : {self.partie.statut}", flush=True)
                     return
@@ -628,6 +639,29 @@ class Pilote:
 
     def arreter_match(self):
         self._arreter("partie : arrêt")
+
+    def avant_match(self):
+        """Juste avant de démarrer un match : si un match a déjà commencé dans ce dossier, celui-ci
+        est terminé (resume.json, comme par un Ctrl+C) et la suite va dans un dossier neuf, pour
+        qu'un essai = un match (le 08/12 à 14h26, trois matchs dans un seul dossier)."""
+        ancien = self.journaux
+        if ancien is None or not self.match_dans_dossier or self.pose_actuelle() is None:
+            return                                # (pas localisé : le match ne démarrera pas)
+        maintenant = datetime.datetime.now()
+        dossier, _ = choisir_dossier(None, mode_essai(self.args.jeu, self.args.simulation), self.args.nom,
+                                     maintenant, parent=os.path.dirname(ancien.dossier))
+        # Listes neuves d'abord : les fils de commande et de localisation écrivent aussitôt dans le
+        # nouveau dossier ; l'ancien garde ses listes, qu'il finit d'écrire.
+        self.journal, self.arrivees, self.journal_cameras = [], [], []
+        infos = {k: v for k, v in copy.deepcopy(ancien.infos).items()
+                 if k not in ("fin", "duree_s", "statut_partie")}
+        infos.update(dossier=os.path.basename(dossier), debut=maintenant.isoformat(timespec="seconds"),
+                     match_numero=ancien.infos.get("match_numero", 1) + 1,
+                     match_precedent=os.path.basename(ancien.dossier))
+        self.journaux = Journaux(self, dossier, infos, maintenant)
+        self.match_dans_dossier = False
+        ancien.finir()
+        print(f"Nouveau match : journaux dans {dossier} (match d'avant fini dans {ancien.dossier})", flush=True)
 
     def noter_arrivee(self, cible, pose, fraiche):
         a = {"cible": cible, "pose_estimee": pose, "camera_a_jour": fraiche, "info": dict(self.cible_info)}
@@ -727,9 +761,109 @@ class Pilote:
         return e
 
 
-def resumer(pilote):
+def entetes(pilote):
+    """En-têtes de journal_pilotage.csv et journal_cameras.csv."""
+    simulation = pilote.args.simulation
+    pilotage = ["t", "x_est", "y_est", "cap_est", "x_cible", "y_cible", "vx", "vy", "w"]
+    if simulation:
+        pilotage += ["x_vrai", "y_vrai", "cap_vrai"]
+    pilotage += ["statut"]
+    cameras = ["t_image"]
+    for v in pilote.voies:
+        cameras += [f"ok_{v.nom}", f"inliers_{v.nom}"]
+    cameras += ["accepte", "x", "y", "cap", "ecart_cameras_mm", "ecart_cameras_deg", "cameras_utilisees",
+                "calcul_ms"]
+    if simulation:
+        cameras += ["x_vrai", "y_vrai", "cap_vrai"]
+    cameras += ["innovation_mm", "mahalanobis2", "age_images_s", "horodatage", "incertitude_mm",
+                "glissement_avance", "glissement_crabe", "glissement_rotation"]
+    for v in pilote.voies:
+        cameras += [f"stab_inclinaison_{v.nom}", f"stab_roulis_{v.nom}"]
+    return pilotage, cameras
+
+
+class Journaux:
+    """Les journaux d'UN dossier d'essai, écrits au fil de l'essai (08/12/2026 : un match perdu, Pi
+    éteint avant Ctrl+C). Les CSV sont complétés (seulement les lignes nouvelles, puis fsync : sur
+    la carte SD) ; les JSON réécrits par un fichier temporaire renommé. Une coupure peut au pire
+    couper la dernière ligne d'un CSV, que les lecteurs ignorent (tableau_essais.lire_csv).
+    Garde ses propres listes : quand un nouveau match ouvre un autre dossier, le pilote écrit dans
+    des listes neuves et celui-ci finit d'écrire les siennes."""
+
+    def __init__(self, pilote, dossier, infos, debut):
+        self.pilote, self.dossier, self.infos, self.debut = pilote, dossier, infos, debut
+        self.journal, self.journal_cameras, self.arrivees = pilote.journal, pilote.journal_cameras, pilote.arrivees
+        self.verrou = threading.Lock()
+        self.ecrites = {"journal_pilotage.csv": 0, "journal_cameras.csv": 0}
+        self.fini = False
+        os.makedirs(dossier, exist_ok=True)
+        try:
+            ecrire_json(os.path.join(dossier, "infos.json"), infos)
+        except Exception as e:                   # le robot doit pouvoir rouler même sans ces informations
+            print(f"ATTENTION : infos.json non écrit ({e!r})", flush=True)
+        for nom, entete in zip(("journal_pilotage.csv", "journal_cameras.csv"), entetes(pilote)):
+            with open(os.path.join(dossier, nom), "w", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerow(entete)
+
+    def sauver(self):
+        """Complète les journaux sur le disque ; sans effet une fois le dossier fini."""
+        with self.verrou:
+            if self.fini:
+                return
+            self._ecrire()
+
+    def _ecrire(self):
+        for nom, lignes in (("journal_pilotage.csv", self.journal), ("journal_cameras.csv", self.journal_cameras)):
+            n0 = self.ecrites[nom]
+            nouvelles = lignes[n0:]
+            if nouvelles:
+                with open(os.path.join(self.dossier, nom), "a", newline="", encoding="utf-8") as f:
+                    csv.writer(f).writerows(nouvelles)
+                    f.flush()
+                    os.fsync(f.fileno())
+                self.ecrites[nom] = n0 + len(nouvelles)
+        ecrire_json(os.path.join(self.dossier, "arrivees.json"), list(self.arrivees))
+        if self.pilote.partie is not None:
+            ecrire_json(os.path.join(self.dossier, "partie.json"), self.pilote.partie.bilan())
+
+    def finir(self):
+        """Dernière écriture, infos.json complété, puis resume.json EN DERNIER : sa présence dit que
+        l'essai est complet (scripts/rapatrier_pi.py). Renvoie le résumé."""
+        with self.verrou:
+            if self.fini:
+                return None
+            self._ecrire()
+            fin = datetime.datetime.now()
+            self.infos.update(fin=fin.isoformat(timespec="seconds"),
+                              duree_s=round((fin - self.debut).total_seconds(), 1))
+            if self.pilote.partie is not None:
+                self.infos["statut_partie"] = self.pilote.partie.statut
+            try:
+                ecrire_json(os.path.join(self.dossier, "infos.json"), self.infos)
+            except Exception as e:
+                print(f"ATTENTION : infos.json non complété ({e!r})", flush=True)
+            resume = resumer(self.pilote, self.journal_cameras)
+            ecrire_json(os.path.join(self.dossier, "resume.json"), resume)
+            self.fini = True
+            return resume
+
+
+def sauvegarder_en_continu(pilote, arret):
+    """Fil : complète les journaux du dossier en cours toutes les SAUVEGARDE_S secondes."""
+    signale = False
+    while not arret.wait(SAUVEGARDE_S):
+        try:
+            if pilote.journaux is not None:
+                pilote.journaux.sauver()
+        except Exception as e:                   # carte pleine... : on le dit une fois, le robot continue
+            if not signale:
+                print(f"ATTENTION : journaux non sauvegardés ({e!r})", flush=True)
+                signale = True
+
+
+def resumer(pilote, journal_cameras=None):
     """Chiffres à relever après un essai (aussi écrits dans resume.json)."""
-    j = pilote.journal_cameras
+    j = pilote.journal_cameras if journal_cameras is None else journal_cameras
     if not j:
         return {}
     n = len(pilote.voies)
@@ -821,7 +955,9 @@ def serveur(pilote, port):
             elif self.path == "/jeu" and pilote.partie is not None and "action" in d:
                 p = pilote.partie
                 if d["action"] == "demarrer":
-                    p.demarrer(d.get("couleur"), d.get("duree_match"))
+                    pilote.avant_match()
+                    if p.demarrer(d.get("couleur"), d.get("duree_match")):
+                        pilote.match_dans_dossier = True
                 elif d["action"] == "pause":
                     p.pause()                      # d'abord la partie : elle note où en était le robot
                     pilote._arreter("partie en pause")
@@ -931,12 +1067,15 @@ def main():
                                          "accel_limite_arduino": round(pilote.accel_limite, 1)}
         infos["arduino"] = {"reglages": pilote.reglages_arduino, "avertissement": pilote.avertissement}
         infos["stabilisation_cameras"] = bool(P.STABILISATION)
-        ecrire_json(os.path.join(args.sortie, "infos.json"), infos)
     except Exception as e:                       # le robot doit pouvoir rouler même sans ces informations
-        print(f"ATTENTION : infos.json non écrit ({e!r})", flush=True)
+        print(f"ATTENTION : infos.json incomplet ({e!r})", flush=True)
         infos = {"dossier": os.path.basename(args.sortie), "debut": debut.isoformat(timespec="seconds"),
                  "erreur_infos": repr(e)}
-    print(f"Journaux de cet essai : {args.sortie}", flush=True)
+    pilote.journaux = Journaux(pilote, args.sortie, infos, debut)
+    arret_sauvegarde = threading.Event()
+    fil_sauvegarde = threading.Thread(target=sauvegarder_en_continu, args=(pilote, arret_sauvegarde), daemon=True)
+    fil_sauvegarde.start()
+    print(f"Journaux de cet essai : {args.sortie} (complétés toutes les {SAUVEGARDE_S:.0f} s)", flush=True)
     if args.jeu:
         from jeu.monde import CHEMIN_CONFIG, charger_config
         from jeu.partie import Partie
@@ -970,46 +1109,15 @@ def main():
         # La boucle de localisation finit son tour avant la fin du programme : sinon Python pouvait
         # s'arrêter au milieu d'un calcul et afficher « Exception in thread » (sans conséquence).
         fil_localisation.join(timeout=2.0)
-        entete = ["t", "x_est", "y_est", "cap_est", "x_cible", "y_cible", "vx", "vy", "w"]
-        if args.simulation:
-            entete += ["x_vrai", "y_vrai", "cap_vrai"]
-        entete += ["statut"]
-        with open(os.path.join(args.sortie, "journal_pilotage.csv"), "w", newline="", encoding="utf-8") as f:
-            csv.writer(f).writerows([entete] + pilote.journal)
-        with open(os.path.join(args.sortie, "arrivees.json"), "w", encoding="utf-8") as f:
-            json.dump(pilote.arrivees, f, indent=1, ensure_ascii=False)
-        entete = ["t_image"]
-        for v in pilote.voies:
-            entete += [f"ok_{v.nom}", f"inliers_{v.nom}"]
-        entete += ["accepte", "x", "y", "cap", "ecart_cameras_mm", "ecart_cameras_deg", "cameras_utilisees",
-                   "calcul_ms"]
-        if args.simulation:
-            entete += ["x_vrai", "y_vrai", "cap_vrai"]
-        entete += ["innovation_mm", "mahalanobis2", "age_images_s", "horodatage", "incertitude_mm",
-                   "glissement_avance", "glissement_crabe", "glissement_rotation"]
-        for v in pilote.voies:
-            entete += [f"stab_inclinaison_{v.nom}", f"stab_roulis_{v.nom}"]
-        with open(os.path.join(args.sortie, "journal_cameras.csv"), "w", newline="", encoding="utf-8") as f:
-            csv.writer(f).writerows([entete] + pilote.journal_cameras)
+        arret_sauvegarde.set()
+        fil_sauvegarde.join(timeout=5.0)
         if pilote.partie is not None:
             pilote.partie.en_marche = False
-            with open(os.path.join(args.sortie, "partie.json"), "w", encoding="utf-8") as f:
-                json.dump(pilote.partie.bilan(), f, indent=1, ensure_ascii=False)
-        fin = datetime.datetime.now()
-        infos.update(fin=fin.isoformat(timespec="seconds"), duree_s=round((fin - debut).total_seconds(), 1))
-        if pilote.partie is not None:
-            infos["statut_partie"] = pilote.partie.statut
-        try:
-            ecrire_json(os.path.join(args.sortie, "infos.json"), infos)
-        except Exception as e:
-            print(f"ATTENTION : infos.json non complété ({e!r})", flush=True)
-        # resume.json en dernier : sa présence dit que l'essai est complet (scripts/rapatrier_pi.py).
-        resume = resumer(pilote)
-        with open(os.path.join(args.sortie, "resume.json"), "w", encoding="utf-8") as f:
-            json.dump(resume, f, indent=1, ensure_ascii=False)
+        journaux = pilote.journaux
+        resume = journaux.finir()                # journaux complétés, infos.json, resume.json en dernier
         try:
             print("Résumé :", json.dumps(resume, ensure_ascii=False), flush=True)
-            print(f"Journaux de cet essai : {args.sortie}", flush=True)
+            print(f"Journaux de cet essai : {journaux.dossier}", flush=True)
         except OSError:
             pass                                 # terminal déjà fermé (SIGHUP) : les fichiers sont écrits
 

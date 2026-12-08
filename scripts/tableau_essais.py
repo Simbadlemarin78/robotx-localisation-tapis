@@ -207,9 +207,13 @@ def lire_json(chemin):
 
 
 def lire_csv(chemin):
+    """(en-tête, lignes). Les lignes qui n'ont pas autant de cases que l'en-tête sont laissées : la
+    dernière ligne d'un journal coupé net (Pi éteint pendant l'écriture, scripts/piloter.py)."""
     with open(chemin, newline="", encoding="utf-8", errors="replace") as f:
         lignes = list(csv.reader(f))
-    return (lignes[0], lignes[1:]) if lignes else ([], [])
+    if not lignes:
+        return [], []
+    return lignes[0], [l for l in lignes[1:] if len(l) == len(lignes[0])]
 
 
 def nombres(lignes, i):
