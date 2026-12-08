@@ -65,6 +65,17 @@ DISTANCE_DIRECTION_MM = 60.0      # la direction d'approche est prise à partir 
 DISTANCE_FIN_APPROCHE_MM = 50.0   # « fin d'approche » : les 50 derniers mm
 FENETRE_ARRET_S = (0.05, 1.2)     # erreur à l'arrivée : poses caméra prises 0,05 à 1,2 s après l'arrivée, robot arrêté
 SAUT_MM = 20.0                    # saut de la position estimée, au-delà de ce que le robot a pu rouler
+# Accélération et freinage réels, mesurés sur la position estimée (08/12/2026, demande de Jean) : pour
+# chaque trajet (vitesse estimée au-dessus de TRAJET_V_MM_S pendant au moins TRAJET_DUREE_S, avec une
+# consigne), pente de la vitesse entre TRAJET_V_MM_S et TRAJET_FRACTION de sa vitesse de croisière, au
+# départ et à l'arrêt. Vitesse prise sur ± TRAJET_DEMI_S : assez long pour que les petits sauts de la
+# position (quelques mm) ne la gonflent pas. Mesuré sur les essais du 03 au 08/12 : ~430 mm/s² au 90e
+# centile quand le Pi demandait 400 ; ~445 quand il demandait 800 avec l'ancienne rampe Arduino (500).
+TRAJET_V_MM_S = 40.0
+TRAJET_DUREE_S = 0.6
+TRAJET_FRACTION = 0.8
+TRAJET_DEMI_S = 0.15
+TRAJET_CONSIGNE_MM_S = 50.0       # vitesse demandée médiane pendant le trajet (sinon : un saut, pas un trajet)
 LONGUEUR_MIN_MM = 20.0            # cibles plus proches que ça : ignorées (comme analyser_pilotage)
 # Cible pas atteinte à cause d'un problème (le reste : nouvelle cible, décision de la partie, fin du match).
 STATUTS_INTERRUPTION = ("perdu", "évitement", "STOP", "moteurs", "caméras")
@@ -96,6 +107,8 @@ COLONNES = [
     ("vitesse_estimee_max", "vitesse max estimée (mm/s)", 0),
     ("acceleration_max", "accélération max demandée (mm/s²)", 0),
     ("freinage_max", "freinage max demandé (mm/s²)", 0),
+    ("acceleration_estimee_max", "accélération max estimée (mm/s²)", 0),
+    ("freinage_estime_max", "freinage max estimé (mm/s²)", 0),
     ("reco_avant_pct", "caméra avant reconnaît (%)", +1),
     ("reco_arriere_pct", "caméra arrière reconnaît (%)", +1),
     ("tours_pose_pct", "tours avec une pose (%)", +1),
@@ -154,6 +167,11 @@ EXPLICATIONS = {
                            "position la gonflent un peu).",
     "acceleration_max": "hausse de la vitesse demandée sur 0,1 s (99e centile ; l'Arduino limite à 500 mm/s²).",
     "freinage_max": "baisse de la vitesse demandée sur 0,1 s (99e centile, hors arrêts net à zéro).",
+    "acceleration_estimee_max": "accélération RÉELLE du robot (position estimée) au départ de chaque trajet, de "
+                                "40 mm/s à 80 % de sa vitesse de croisière (90e centile des trajets). Plus basse que "
+                                "la demandée : le robot ne suit pas (rampe de l'Arduino, moteurs).",
+    "freinage_estime_max": "freinage RÉEL du robot (position estimée) à la fin de chaque trajet, de 80 % de sa "
+                           "vitesse de croisière à 40 mm/s (90e centile des trajets).",
     "reco_avant_pct": "part des tours de localisation où la caméra avant donne une pose.",
     "reco_arriere_pct": "part des tours de localisation où la caméra arrière donne une pose.",
     "tours_pose_pct": "part des tours où au moins une pose caméra est acceptée.",
@@ -243,6 +261,53 @@ def _r(v, n=1):
 
 
 # ---------------------------------------------------------------- analyse
+def vitesse_estimee(t, P, demi=TRAJET_DEMI_S):
+    """Vitesse (mm/s) de la position estimée : déplacement entre t - demi et t + demi ;
+    NaN quand il manque des poses autour."""
+    ok = ~np.isnan(P[:, 0])
+    t, P = t[ok], P[ok]
+    if t.size < 3:
+        return t, np.full(t.size, np.nan)
+    a = np.searchsorted(t, t - demi)
+    b = np.minimum(np.searchsorted(t, t + demi), len(t) - 1)
+    dt = t[b] - t[a]
+    v = np.hypot(*(P[b] - P[a]).T) / np.maximum(dt, 1e-3)
+    return t, np.where(dt > 0.5 * demi, v, np.nan)
+
+
+def acceleration_reelle(t, P, t_cmd, v_cmd):
+    """(accélérations, freinages) réels en mm/s², un par trajet : voir TRAJET_*.
+    Un trajet = vitesse estimée au-dessus de TRAJET_V_MM_S sans interruption, assez long, avec une
+    consigne ; pente de la vitesse de TRAJET_V_MM_S à TRAJET_FRACTION de sa croisière (98e centile
+    de sa vitesse), au départ et à l'arrêt."""
+    tv, v = vitesse_estimee(t, P)
+    acc, frein = [], []
+    roule = np.nan_to_num(v) > TRAJET_V_MM_S
+    i, n = 0, len(tv)
+    while i < n:
+        if not roule[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and roule[j]:
+            j += 1
+        if 0 < i and j < n and tv[j - 1] - tv[i] >= TRAJET_DUREE_S:
+            k = (t_cmd >= tv[i]) & (t_cmd <= tv[j - 1])
+            if k.any() and np.nanmedian(v_cmd[k]) > TRAJET_CONSIGNE_MM_S:
+                seg_t, seg_v = tv[i:j], v[i:j]
+                croisiere = np.nanpercentile(seg_v, 98)
+                haut = np.nonzero(seg_v >= TRAJET_FRACTION * croisiere)[0]
+                dv = TRAJET_FRACTION * croisiere - TRAJET_V_MM_S
+                if haut.size and dv > 50:
+                    monte, descend = seg_t[haut[0]] - tv[i - 1], tv[j] - seg_t[haut[-1]]
+                    if monte > 0.15:
+                        acc.append(dv / monte)
+                    if descend > 0.15:
+                        frein.append(dv / descend)
+        i = j
+    return np.array(acc), np.array(frein)
+
+
 def analyser_arrivees(t, P, C, cmd, statut, en_mouvement, tcam, xycam):
     """Une entrée par cible (segment de lignes qui ont la même cible)."""
     n = len(t)
@@ -485,6 +550,9 @@ def analyser_essai(dossier, notes=None, racine=None):
         k = 25 if len(tw) > 50 else 1
         vest = np.hypot(*(Pw[k:] - Pw[:-k]).T) / np.maximum(tw[k:] - tw[:-k], 1e-3)
         ligne["vitesse_estimee_max"] = _r(_centile(vest, 99), 0)
+        acc, frein = acceleration_reelle(tw, Pw, tw, vw)
+        ligne["acceleration_estimee_max"] = _r(_centile(acc, 90), 0) if acc.size >= 3 else None
+        ligne["freinage_estime_max"] = _r(_centile(frein, 90), 0) if frein.size >= 3 else None
         # Sauts : déplacement en une ligne au-delà de ce que le robot a pu rouler (vitesse demandée
         # la plus forte sur ± 0,3 s, le temps que l'Arduino freine).
         dp = np.hypot(*np.diff(Pw, axis=0).T)
