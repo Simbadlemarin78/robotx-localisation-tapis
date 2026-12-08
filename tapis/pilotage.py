@@ -696,6 +696,52 @@ class ConduiteChemin:
             return zero, "arrive"
 
 
+RAMPE_ANCIEN_PROGRAMME = 500.0  # ACCEL_MM_S2 des programmes Arduino d'avant le 08/12/2026 (qui ne l'annoncent pas)
+MARGE_FREINAGE = 0.85           # freinage prévu : au plus 85 % de ce que la rampe de l'Arduino laisse faire
+
+
+def acceleration_permise(reglages, facteur_distance=1.0, facteur_crabe=None):
+    """(accélération réelle en mm/s² que la rampe de l'Arduino laisse faire dans
+    la pire direction, avertissement ou None).
+
+    L'Arduino amène le vecteur (vx, vy) qu'il applique vers celui qu'il reçoit
+    à ACCEL_MM_S2 ; le Pi lui envoie vx / facteur_distance et vy / facteur_crabe,
+    donc le robot accélère et freine en vrai à ACCEL × facteur_distance tout
+    droit et ACCEL × facteur_crabe en crabe. Si le Pi demande plus, le robot
+    traîne derrière la consigne et roule encore quand le Pi le croit arrivé
+    (essai du 08/12/2026 à 15h46 : ancien programme à 500 mm/s², Pi réglé à
+    800 / 600, jusqu'à 14 cm de trop à l'arrivée).
+    reglages : ceux du message PRET (reglages_pret) ; {} = ancien programme,
+    None = pas de message PRET."""
+    fc = facteur_distance if facteur_crabe is None else facteur_crabe
+    if reglages and reglages.get("accel"):
+        rampe, avert = float(reglages["accel"]), None
+    elif reglages is None:
+        rampe = RAMPE_ANCIEN_PROGRAMME
+        avert = ("pas de message PRET de l'Arduino : sa rampe est inconnue, supposée de "
+                 f"{RAMPE_ANCIEN_PROGRAMME:.0f} mm/s² (ancien programme)")
+    else:
+        rampe = RAMPE_ANCIEN_PROGRAMME
+        avert = (f"l'Arduino a un ANCIEN programme (rampe de {RAMPE_ANCIEN_PROGRAMME:.0f} mm/s²) : "
+                 "téléverse arduino/base_pilotee/base_pilotee.ino depuis le PC (IDE Arduino)")
+    return rampe * min(facteur_distance, fc), avert
+
+
+def reglages_pret(ligne):
+    """Réglages annoncés par l'Arduino dans son message de démarrage
+    (« PRET base_pilotee accel=2000 vmax=1000 roue_pas_s=6500 ») : dict de
+    floats ; {} pour un ancien programme, qui n'annonce rien."""
+    reglages = {}
+    for mot in ligne.split()[1:]:
+        cle, egal, valeur = mot.partition("=")
+        if egal:
+            try:
+                reglages[cle] = float(valeur)
+            except ValueError:
+                pass
+    return reglages
+
+
 class LiaisonArduino:
     """Liaison USB série avec arduino/base_pilotee/base_pilotee.ino."""
 
@@ -706,6 +752,7 @@ class LiaisonArduino:
         self.vitesse = (0.0, 0.0, 0.0)
         self.t_vitesse = None
         self.messages = deque(maxlen=50)
+        self.reglages = None           # annoncés dans le message PRET ; None : pas de PRET reçu
         self.pret = threading.Event()
         threading.Thread(target=self._lire, daemon=True).start()
         # L'ouverture du port redémarre l'Uno : on attend son message de démarrage.
@@ -731,6 +778,7 @@ class LiaisonArduino:
                     pass
             else:
                 if ligne.startswith("PRET"):
+                    self.reglages = reglages_pret(ligne)
                     self.pret.set()
                 self.messages.append(ligne)
 
@@ -765,6 +813,7 @@ class RobotSimule:
         self.cible = (0.0, 0.0, 0.0)
         self.vitesse = (0.0, 0.0, 0.0)
         self.accel, self.accel_w, self.v_max = accel, accel_w, v_max
+        self.reglages = {"accel": accel, "vmax": v_max}     # comme le message PRET de l'Arduino
         self.glissement, self.bruit = glissement, bruit
         self.rng = random.Random(graine)
         self.t = time.monotonic()
