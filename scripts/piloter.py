@@ -42,6 +42,14 @@ Ce qui tourne en parallèle :
     chaque consigne avant de l'envoyer à l'Arduino. Le château complet en
     moins de 100 s demande la vitesse max à 600 mm/s (--vmax 600, ou le
     curseur de la page).
+Vitesse et accélération (08/12/2026) : --vmax jusqu'à 1 000 mm/s, mais
+aucune roue ne dépasse --roue-max (700 mm/s par défaut : au-delà les moteurs
+décrochent) ; le robot ralentit alors en gardant sa direction, donc tout droit
+il va à ~690 mm/s, en crabe ~490, en diagonale ~410. Accélération --accel
+(800 mm/s² par défaut, 400 avant le 08/12) et freinage prévu --freinage (les
+trois quarts de --accel par défaut), réglables aussi en direct sur la page.
+Caméras stabilisées par logiciel (tapis/stabilisation.py) : inclinaison et
+roulis mesurés à chaque image, notés dans journal_cameras.csv.
 Sans consigne (pas de cible, STOP, programme arrêté), l'Arduino freine seul
 au bout de 200 ms et coupe les moteurs au bout de 2 s.
 
@@ -91,12 +99,14 @@ from tapis.localisabilite import CarteLocalisabilite
 from tapis.localisation import Localisateur
 from tapis.pilotage import AllerAuPoint, ConduiteChemin, EstimateurPose, LiaisonArduino, RobotSimule
 from tapis.reperes import ecart_angle_deg
-from tapis.roues import CHEMIN_ROUES, RouesCorrigees, charger_roues
+from tapis.roues import CHEMIN_ROUES, RouesCorrigees, charger_roues, constante_ino
 from tapis.suivi import INLIERS_MIN_RECHERCHE_GLOBALE, SAUT_MAX_DEG, SAUT_MAX_MM
 
 DONNEES = os.path.join(os.path.dirname(__file__), "..", "donnees")
 PAGE = os.path.join(os.path.dirname(__file__), "..", "tapis", "interface_pilotage.html")
 FREQUENCE_COMMANDE = 50.0
+VMAX_PAGE = 1000.0                # mm/s : plus haut que --roue-max ne sert qu'en ligne droite
+ACCEL_PAGE = 2000.0               # mm/s² : la rampe de l'Arduino (ACCEL_MM_S2)
 # Âge de la dernière pose caméra, compté depuis la PRISE DE VUE (avant le
 # 01/12/2026 : depuis la réception, d'où 0,4 au lieu de 0,3). Sur le Pi, une
 # pose a ~0,1–0,2 s quand la suivante arrive. Plus vieille : on roule à l'estime.
@@ -191,10 +201,11 @@ class Pilote:
         self.recalages = 0
         self.tours_perdu = 0
         self.recentrage = None         # pose (estimée) où le robot a commencé à se recentrer
-        self.controleur = AllerAuPoint(v_max=args.vmax, tol_mm=args.tolerance)
+        freinage = args.freinage if args.freinage else 0.75 * args.accel
+        self.controleur = AllerAuPoint(v_max=args.vmax, tol_mm=args.tolerance, a_max=args.accel, a_freinage=freinage)
         # Avec la partie simulée : elle donne des chemins entiers à self.conduite, que la boucle de
         # commande suit (sans partie : une cible à la fois, en ligne droite, avec self.controleur).
-        self.conduite = ConduiteChemin(v_max=args.vmax)
+        self.conduite = ConduiteChemin(v_max=args.vmax, a_max=args.accel, a_freinage=freinage)
         self.perdu = False             # le robot ne sait plus où il est : il se recentre
         self.recalages_vus = 0
         self.depart = tuple(args.depart) if args.depart else None
@@ -215,7 +226,10 @@ class Pilote:
             from tapis.simulation import SimulateurVue
             pose0 = self.depart or (300.0, 1000.0, 0.0)
             glisse = getattr(args, "sim_glissement", None)
-            self.robot = RobotSimule(pose0, **({"glissement": tuple(glisse)} if glisse else {}))
+            # Rampe et plafond du robot simulé : ceux du programme Arduino (base_pilotee.ino).
+            arduino = {k: v for k, v in (("accel", constante_ino("ACCEL_MM_S2")), ("v_max", constante_ino("V_MAX_MM_S")))
+                       if v is not None}
+            self.robot = RobotSimule(pose0, **arduino, **({"glissement": tuple(glisse)} if glisse else {}))
             gris = charger_gris(os.path.join(DONNEES, "carte_0.5mm.png"))
             # Caméras simulées : montées comme le dit --cameras, ou autrement
             # (--cameras-vraies) pour voir l'effet d'un montage mal mesuré.
@@ -238,8 +252,8 @@ class Pilote:
         # Corrections des roues mesurées par scripts/calibrer_robot.py (tapis/roues.py).
         fd, fr, fc, message = charger_roues(None if args.roues == "aucun" else args.roues)
         print(message if args.roues != "aucun" else "Roues : aucune correction (--roues aucun).", flush=True)
-        if (fd, fr) != (1.0, 1.0) or fc is not None:
-            self.robot = RouesCorrigees(self.robot, fd, fr, fc)
+        if (fd, fr) != (1.0, 1.0) or fc is not None or args.roue_max:
+            self.robot = RouesCorrigees(self.robot, fd, fr, fc, roue_max_mm_s=args.roue_max or None)
         # Gardé dans resume.json : pour relire un journal, il faut savoir quelles corrections roulaient.
         self.corrections_roues = {"facteur_distance": fd, "facteur_rotation": fr, "facteur_crabe": fc}
 
@@ -419,6 +433,12 @@ class Pilote:
         inc = self.estimateur.incertitude() if hasattr(self.estimateur, "incertitude") else None
         fg = self.estimateur.facteurs_glissement() if hasattr(self.estimateur, "facteurs_glissement") else None
         ligne += [round(max(inc[0], inc[1]), 2) if inc else ""] + ([round(f, 4) for f in fg] if fg else ["", "", ""])
+        # Stabilisation (en dernier : resumer() et d'autres lisent les premières colonnes par position).
+        for v in self.voies:
+            r, ok = par_nom.get(v.nom, (None, False))
+            st = getattr(r, "stabilisation", None) if ok else None
+            ligne += ([round(st.inclinaison_deg, 2), round(st.roulis_deg, 2)] if st is not None and st.mesuree
+                      else ["", ""])
         self.journal_cameras.append(ligne)
 
     # ------------------------------------------------------ commande
@@ -570,6 +590,18 @@ class Pilote:
     def vitesse_max(self):
         return self.controleur.v_max
 
+    def regler(self, vmax=None, accel=None):
+        """Curseurs de la page : vitesse max et accélération (le freinage prévu suit l'accélération,
+        dans le rapport donné au lancement)."""
+        if vmax is not None:
+            self.controleur.v_max = float(min(max(vmax, 50.0), VMAX_PAGE))
+            self.conduite.suivi.v_max = self.controleur.v_max
+        if accel is not None:
+            a = float(min(max(accel, 200.0), ACCEL_PAGE))
+            rapport = self.controleur.a_freinage / self.controleur.a_max
+            for r in (self.controleur, self.conduite.suivi):
+                r.a_max, r.a_freinage = a, a * rapport
+
     def arreter_match(self):
         self._arreter("partie : arrêt")
 
@@ -653,6 +685,8 @@ class Pilote:
                  "retard_ms": [(None if v.flux is None or v.flux.retard_median_s() is None
                                 else v.flux.retard_median_s() * 1000) for v in self.voies],
                  "vmax": self.controleur.v_max,
+                 "accel": self.controleur.a_max,
+                 "vmax_page": VMAX_PAGE, "accel_page": ACCEL_PAGE,
                  "trajet": [[round(p[0]), round(p[1])] for p in self.trajet[::3]],
                  "pose": None if pose is None else {"x": pose[0], "y": pose[1], "cap": pose[2]},
                  "estime_mm": self.estime[0],
@@ -757,9 +791,8 @@ def serveur(pilote, port):
                 pilote.stop()
                 pilote.robot.couper()
                 pilote.statut = "moteurs coupés"
-            elif self.path == "/vitesse" and "vmax" in d:
-                pilote.controleur.v_max = float(min(max(d["vmax"], 50), 600))
-                pilote.conduite.suivi.v_max = pilote.controleur.v_max
+            elif self.path == "/vitesse" and ("vmax" in d or "accel" in d):
+                pilote.regler(d.get("vmax"), d.get("accel"))
             elif self.path == "/jeu" and pilote.partie is not None and "action" in d:
                 p = pilote.partie
                 if d["action"] == "demarrer":
@@ -801,7 +834,12 @@ def main():
     ap.add_argument("--commande", help="remplace rpicam-vid pour toutes les caméras (tests)")
     ap.add_argument("--depart", type=float, nargs=3, metavar=("X", "Y", "CAP"),
                     help="pose de départ connue (sinon recherche dans toute la carte)")
-    ap.add_argument("--vmax", type=float, default=200.0, help="vitesse max de départ (mm/s)")
+    ap.add_argument("--vmax", type=float, default=200.0, help="vitesse max de départ (mm/s, 1 000 au plus)")
+    ap.add_argument("--roue-max", type=float, default=700.0,
+                    help="vitesse max d'une roue (mm/s ; au-delà les moteurs décrochent ; 0 = pas de plafond)")
+    ap.add_argument("--accel", type=float, default=800.0, help="accélération max (mm/s², réglable sur la page)")
+    ap.add_argument("--freinage", type=float, default=None,
+                    help="freinage prévu à l'approche (mm/s² ; défaut : les trois quarts de --accel)")
     ap.add_argument("--tolerance", type=float, default=5.0, help="arrivé quand la distance à la cible est sous (mm)")
     ap.add_argument("--port-web", type=int, default=8000)
     ap.add_argument("--pdf", help="PDF du tapis pour une carte en couleur")
@@ -862,6 +900,9 @@ def main():
         infos = infos_essai(args.sortie, args, debut,
                             calibration=calibration_utilisee(args.cameras, None if args.roues == "aucun" else args.roues))
         infos["corrections_roues_appliquees"] = pilote.corrections_roues
+        infos["vitesse_acceleration"] = {"vmax": args.vmax, "roue_max_mm_s": args.roue_max, "accel": args.accel,
+                                         "freinage": pilote.controleur.a_freinage}
+        infos["stabilisation_cameras"] = bool(P.STABILISATION)
         ecrire_json(os.path.join(args.sortie, "infos.json"), infos)
     except Exception as e:                       # le robot doit pouvoir rouler même sans ces informations
         print(f"ATTENTION : infos.json non écrit ({e!r})", flush=True)
@@ -918,6 +959,8 @@ def main():
             entete += ["x_vrai", "y_vrai", "cap_vrai"]
         entete += ["innovation_mm", "mahalanobis2", "age_images_s", "horodatage", "incertitude_mm",
                    "glissement_avance", "glissement_crabe", "glissement_rotation"]
+        for v in pilote.voies:
+            entete += [f"stab_inclinaison_{v.nom}", f"stab_roulis_{v.nom}"]
         with open(os.path.join(args.sortie, "journal_cameras.csv"), "w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerows([entete] + pilote.journal_cameras)
         if pilote.partie is not None:

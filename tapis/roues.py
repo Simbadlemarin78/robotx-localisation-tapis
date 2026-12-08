@@ -25,6 +25,15 @@ simulation). Sans facteur_crabe dans le fichier (calibration faite avec
 l'ancienne séquence, sans aller-retour en crabe), vy prend le facteur de la
 ligne droite, comme avant.
 
+Plafond par roue (08/12/2026) : les moteurs pas à pas décrochent quand une
+roue dépasse ~800 mm/s (essai du 08/12 14h16 : 35 % des moments bloqués
+au-delà, aucun entre 450 et 700). RouesCorrigees ralentit alors les trois
+vitesses dans la même proportion (le robot garde sa direction), comme
+l'Arduino au-delà de son propre plafond : tout droit le robot va jusqu'à
+~roue_max, en crabe ~roue_max × facteur_crabe, en diagonale ~60 % de
+roue_max. Le calcul est fait sur la consigne déjà corrigée, celle que
+l'Arduino transforme en pas.
+
 Les facteurs valent pour les DIAMETRE_MM et L_MM du programme Arduino au moment
 de la mesure ; ils sont notés dans le fichier (lus dans arduino/base_pilotee/
 base_pilotee.ino, qu'on suppose être le programme téléversé). Si ce fichier a
@@ -42,6 +51,16 @@ CHEMIN_INO = os.path.join(RACINE, "arduino", "base_pilotee", "base_pilotee.ino")
 PLAGE_DISTANCE = (0.8, 1.25)       # au-delà : erreur de MICROPAS, de DIAMETRE_MM, ou mesure fausse
 PLAGE_ROTATION = (0.7, 1.4)        # L_MM est souvent une estimation grossière
 PLAGE_CRABE = (0.5, 1.25)          # en crabe les rouleaux glissent : 0,79 mesuré le 03/12/2026
+
+
+def constante_ino(nom, chemin_ino=CHEMIN_INO):
+    """Valeur de « const float NOM = ... ; » dans base_pilotee.ino, ou None."""
+    try:
+        texte = open(chemin_ino, encoding="utf-8", errors="ignore").read()
+    except OSError:
+        return None
+    m = re.search(r"const\s+float\s+" + nom + r"\s*=\s*([0-9]+(?:\.[0-9]*)?)", texte)
+    return float(m.group(1)) if m else None
 
 
 def constantes_arduino(chemin_ino=CHEMIN_INO):
@@ -137,13 +156,34 @@ class RouesCorrigees:
     couper, messages, pose_vraie...) passe tel quel.
     facteur_crabe None : vy prend le facteur de la ligne droite."""
 
-    def __init__(self, robot, facteur_distance=1.0, facteur_rotation=1.0, facteur_crabe=None):
+    def __init__(self, robot, facteur_distance=1.0, facteur_rotation=1.0, facteur_crabe=None,
+                 roue_max_mm_s=None, l_mm=None):
         self.robot = robot
         self.fd, self.fr = float(facteur_distance), float(facteur_rotation)
         self.fc = self.fd if facteur_crabe is None else float(facteur_crabe)
+        # Plafond par roue (mm/s), None = pas de plafond. l_mm : celui de base_pilotee.ino.
+        self.roue_max = None if not roue_max_mm_s else float(roue_max_mm_s)
+        if self.roue_max is not None and l_mm is None:
+            l_mm = (constantes_arduino() or {}).get("L_MM")
+            if l_mm is None:
+                raise ValueError("plafond par roue : L_MM introuvable dans base_pilotee.ino")
+        self.l_mm = None if l_mm is None else float(l_mm)
+        self.echelle = 1.0             # dernière réduction appliquée (1 = aucune)
+
+    def roue_la_plus_rapide(self, vx, vy, w):
+        """mm/s de la roue la plus rapide pour une consigne déjà corrigée : les
+        quatre roues font vx ± vy ± L·w, avec les quatre combinaisons de signes."""
+        return abs(vx) + abs(vy) + (self.l_mm or 0.0) * abs(w)
 
     def envoyer(self, vx, vy, w):
-        self.robot.envoyer(vx / self.fd, vy / self.fc, w / self.fr)
+        a, b, c = vx / self.fd, vy / self.fc, w / self.fr
+        self.echelle = 1.0
+        if self.roue_max is not None:
+            roue = self.roue_la_plus_rapide(a, b, c)
+            if roue > self.roue_max:
+                self.echelle = self.roue_max / roue
+                a, b, c = a * self.echelle, b * self.echelle, c * self.echelle
+        self.robot.envoyer(a, b, c)
 
     def vitesse_reelle(self):
         vx, vy, w = self.robot.vitesse_reelle()

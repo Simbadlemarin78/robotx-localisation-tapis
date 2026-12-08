@@ -582,8 +582,9 @@ class ConduiteChemin:
     `consigne` 50 fois par seconde ; la partie appelle le reste depuis un
     autre fil : tout passe par `verrou`."""
 
-    def __init__(self, v_max=600.0):
-        self.suivi = SuiviChemin(v_max=v_max)
+    def __init__(self, v_max=600.0, **reglages):
+        # reglages : a_max, a_freinage... de SuiviChemin (scripts/piloter.py --accel, --freinage).
+        self.suivi = SuiviChemin(v_max=v_max, **reglages)
         self.verrou = threading.RLock()
         self.numero = 0               # dernier chemin reçu
         self.numero_arrive = 0        # dernier chemin fini

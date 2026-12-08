@@ -164,7 +164,8 @@ def poses_une_camera(dossier, images, cam_robot, modele, depart, carte, focale, 
     reconnue, la recherche suit alors la pose du robot prolongée depuis
     `depart` avec les vitesses de l'Arduino, au lieu de rester au départ."""
     from tapis.suivi import Suiveur
-    loc = Localisateur(carte, modele, cam_robot.montage, dossier_cache=DONNEES)
+    # Sans stabilisation : la calibration mesure justement le montage (tapis/stabilisation.py).
+    loc = Localisateur(carte, modele, cam_robot.montage, dossier_cache=DONNEES, stabilisation=False)
     if odometrie is not None:
         robot = poses_robot_estimees(depart, *odometrie)
         def predite(t):

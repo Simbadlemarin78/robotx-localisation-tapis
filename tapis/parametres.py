@@ -114,6 +114,24 @@ ETALEMENT_MIN_MM = 300.0         # inliers étalés sur moins de 300 mm :
                                  # signature d'une texture répétée
 
 # --------------------------------------------------------------------------
+# Stabilisation logicielle des caméras (tapis/stabilisation.py)
+# --------------------------------------------------------------------------
+# À chaque image, l'inclinaison et le roulis de la caméra sont mesurés sur
+# les points reconnus et corrigés : les caméras vibrent sur leur support et
+# la base penche quand elle accélère (dispersion 1,4-1,7° depuis le 07/12).
+# Coupée pendant la calibration, qui mesure justement le montage fixe.
+STABILISATION = True
+STABILISATION_SIGMA_DEG = 2.0    # a priori sans image récente : correction de l'ordre de ±2°
+STABILISATION_SUIVI_DEG = 0.15   # a priori d'une image à la suivante : σ² = 0,15² + 0,3²·k
+STABILISATION_DERIVE_DEG = 0.3   # (k images depuis la dernière correction ; 0,34° à 15 images/s)
+STABILISATION_MAX_DEG = 4.0      # au-delà : mesure jugée fausse, pas de correction
+STABILISATION_INLIERS_MIN = 8    # moins de points : pas de correction (l'a priori tient les cas limites)
+STABILISATION_BRUIT_PX = 1.0     # précision d'un point dans l'image caméra (px)
+STABILISATION_HUBER = 2.5        # au-delà de 2,5 fois sa précision, un point compte moins
+STABILISATION_GARDE_IMAGES = 15  # image sans mesure : correction précédente si elle a moins de 15 images (~1 s)
+STABILISATION_SEUIL_CHI2 = 6.0   # nouvelle correction gardée si le χ² baisse d'au moins 6 (2 paramètres, ~5 %)
+
+# --------------------------------------------------------------------------
 # Estimation de départ simulée (évaluation)
 # --------------------------------------------------------------------------
 # Ludovic : bruit UNIFORME (plus pessimiste qu'une gaussienne) de ±100 mm

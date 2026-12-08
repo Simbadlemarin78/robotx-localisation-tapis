@@ -79,7 +79,9 @@
     </div>
     <div class="bloc">
       <div class="ligne"><span>Vitesse max</span><span id="vmax-val">–</span></div>
-      <input type="range" id="vmax" min="50" max="600" step="25">
+      <input type="range" id="vmax" min="50" max="1000" step="25">
+      <div class="ligne"><span>Accélération</span><span id="accel-val">–</span></div>
+      <input type="range" id="accel" min="200" max="2000" step="100">
     </div>
     <div id="cameras" style="display:flex; flex-direction:column; gap:8px"></div>
     <button class="second" id="couper">Couper les moteurs (roues libres)</button>
@@ -184,6 +186,9 @@ document.getElementById('couper').onclick = () => poster('/couper');
 const curseur = document.getElementById('vmax');
 curseur.oninput = () => { document.getElementById('vmax-val').textContent = curseur.value + ' mm/s'; };
 curseur.onchange = () => poster('/vitesse', { vmax: Number(curseur.value) });
+const curseurAccel = document.getElementById('accel');
+curseurAccel.oninput = () => { document.getElementById('accel-val').textContent = curseurAccel.value + ' mm/s²'; };
+curseurAccel.onchange = () => poster('/vitesse', { accel: Number(curseurAccel.value) });
 
 function fleche(x, y, cap, long, couleur, epaisseur) {
   const [a, b] = vers(x, y), t = cap * Math.PI / 180;
@@ -321,7 +326,12 @@ async function rafraichir() {
     const inc = etat.incertitude;
     document.getElementById('incertitude').textContent = inc ? `± ${f(Math.max(inc[0], inc[1]), 1)} mm, ± ${f(inc[2], 2)}°`
       : (etat.estimateur === 'simple' ? 'estimateur simple' : '–');
+    if (etat.vmax_page) curseur.max = etat.vmax_page;
+    if (etat.accel_page) curseurAccel.max = etat.accel_page;
     if (document.activeElement !== curseur) { curseur.value = etat.vmax; document.getElementById('vmax-val').textContent = etat.vmax + ' mm/s'; }
+    if (etat.accel != null && document.activeElement !== curseurAccel) {
+      curseurAccel.value = etat.accel; document.getElementById('accel-val').textContent = Math.round(etat.accel) + ' mm/s²';
+    }
     document.getElementById('alerte').style.display = (etat.cible && etat.cible.aveugle) ? 'block' : 'none';
     caseLoc.parentElement.style.display = etat.fond_localisabilite ? 'block' : 'none';
     if (etat.vraie) {
