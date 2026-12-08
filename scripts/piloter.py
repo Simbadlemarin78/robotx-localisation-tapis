@@ -48,6 +48,10 @@ décrochent) ; le robot ralentit alors en gardant sa direction, donc tout droit
 il va à ~690 mm/s, en crabe ~490, en diagonale ~410. Accélération --accel
 (800 mm/s² par défaut, 400 avant le 08/12) et freinage prévu --freinage (les
 trois quarts de --accel par défaut), réglables aussi en direct sur la page.
+Jamais plus que ce que la rampe de l'Arduino laisse faire : il l'annonce au
+démarrage (« PRET base_pilotee accel=2000 ... ») ; un ancien programme, qui
+n'annonce rien, est supposé à 500 mm/s², et un avertissement s'affiche (dans
+le terminal et en rouge sur la page) tant qu'il n'est pas retéléversé.
 Caméras stabilisées par logiciel (tapis/stabilisation.py) : inclinaison et
 roulis mesurés à chaque image, notés dans journal_cameras.csv.
 Sans consigne (pas de cible, STOP, programme arrêté), l'Arduino freine seul
@@ -97,7 +101,8 @@ from tapis.fusion import composer, ecart_poses, fusionner, inverser
 from tapis.kalman import FiltreKalman, bruit_mesure
 from tapis.localisabilite import CarteLocalisabilite
 from tapis.localisation import Localisateur
-from tapis.pilotage import AllerAuPoint, ConduiteChemin, EstimateurPose, LiaisonArduino, RobotSimule
+from tapis.pilotage import (MARGE_FREINAGE, AllerAuPoint, ConduiteChemin, EstimateurPose, LiaisonArduino, RobotSimule,
+                             acceleration_permise)
 from tapis.reperes import ecart_angle_deg
 from tapis.roues import CHEMIN_ROUES, RouesCorrigees, charger_roues, constante_ino
 from tapis.suivi import INLIERS_MIN_RECHERCHE_GLOBALE, SAUT_MAX_DEG, SAUT_MAX_MM
@@ -106,7 +111,8 @@ DONNEES = os.path.join(os.path.dirname(__file__), "..", "donnees")
 PAGE = os.path.join(os.path.dirname(__file__), "..", "tapis", "interface_pilotage.html")
 FREQUENCE_COMMANDE = 50.0
 VMAX_PAGE = 1000.0                # mm/s : plus haut que --roue-max ne sert qu'en ligne droite
-ACCEL_PAGE = 2000.0               # mm/s² : la rampe de l'Arduino (ACCEL_MM_S2)
+ACCEL_PAGE = 2000.0               # mm/s² : la rampe de l'Arduino (ACCEL_MM_S2) ; limitée encore par
+                                  # ce que l'Arduino annonce (Pilote.accel_limite)
 # Âge de la dernière pose caméra, compté depuis la PRISE DE VUE (avant le
 # 01/12/2026 : depuis la réception, d'où 0,4 au lieu de 0,3). Sur le Pi, une
 # pose a ~0,1–0,2 s quand la suivante arrive. Plus vieille : on roule à l'estime.
@@ -202,6 +208,9 @@ class Pilote:
         self.tours_perdu = 0
         self.recentrage = None         # pose (estimée) où le robot a commencé à se recentrer
         freinage = args.freinage if args.freinage else 0.75 * args.accel
+        self.rapport_freinage = freinage / args.accel
+        self.accel_limite = math.inf   # mm/s², fixée plus bas d'après la rampe annoncée par l'Arduino
+        self.avertissement = None
         self.controleur = AllerAuPoint(v_max=args.vmax, tol_mm=args.tolerance, a_max=args.accel, a_freinage=freinage)
         # Avec la partie simulée : elle donne des chemins entiers à self.conduite, que la boucle de
         # commande suit (sans partie : une cible à la fois, en ligne droite, avec self.controleur).
@@ -256,6 +265,20 @@ class Pilote:
             self.robot = RouesCorrigees(self.robot, fd, fr, fc, roue_max_mm_s=args.roue_max or None)
         # Gardé dans resume.json : pour relire un journal, il faut savoir quelles corrections roulaient.
         self.corrections_roues = {"facteur_distance": fd, "facteur_rotation": fr, "facteur_crabe": fc}
+        # Jamais plus d'accélération ni de freinage que la rampe de l'Arduino n'en laisse faire : sinon le
+        # robot traîne derrière la consigne et roule encore quand le Pi le croit arrivé (08/12/2026 15h46).
+        self.reglages_arduino = getattr(self.robot, "reglages", None)
+        self.accel_limite, avert = acceleration_permise(self.reglages_arduino, fd, fc)
+        demande = (self.controleur.a_max, self.controleur.a_freinage)
+        self.regler(accel=args.accel)
+        if (self.controleur.a_max, self.controleur.a_freinage) != demande:
+            limite = (f"accélération limitée à {self.controleur.a_max:.0f} mm/s² et freinage à "
+                      f"{self.controleur.a_freinage:.0f} mm/s² (au lieu de {demande[0]:.0f} et {demande[1]:.0f})")
+            avert = f"{avert} ; {limite}" if avert else limite
+        if avert:
+            self.avertissement = avert[0].upper() + avert[1:] + "."
+            barre = "!" * 72
+            print(f"\n{barre}\nATTENTION : {self.avertissement}\n{barre}\n", flush=True)
 
         # Carte affichée : PDF si donné, sinon la carte en couleur fournie dans donnees/, sinon la carte grise.
         chemin_couleur = os.path.join(DONNEES, "carte_couleur_1500.png")
@@ -592,15 +615,16 @@ class Pilote:
 
     def regler(self, vmax=None, accel=None):
         """Curseurs de la page : vitesse max et accélération (le freinage prévu suit l'accélération,
-        dans le rapport donné au lancement)."""
+        dans le rapport donné au lancement). Ni l'une ni l'autre ne dépasse ce que la rampe de
+        l'Arduino laisse faire (accel_limite ; freinage : MARGE_FREINAGE de cette limite)."""
         if vmax is not None:
             self.controleur.v_max = float(min(max(vmax, 50.0), VMAX_PAGE))
             self.conduite.suivi.v_max = self.controleur.v_max
         if accel is not None:
-            a = float(min(max(accel, 200.0), ACCEL_PAGE))
-            rapport = self.controleur.a_freinage / self.controleur.a_max
+            a = float(min(max(accel, 200.0), ACCEL_PAGE, self.accel_limite))
+            frein = min(a * self.rapport_freinage, MARGE_FREINAGE * self.accel_limite)
             for r in (self.controleur, self.conduite.suivi):
-                r.a_max, r.a_freinage = a, a * rapport
+                r.a_max, r.a_freinage = a, frein
 
     def arreter_match(self):
         self._arreter("partie : arrêt")
@@ -686,7 +710,8 @@ class Pilote:
                                 else v.flux.retard_median_s() * 1000) for v in self.voies],
                  "vmax": self.controleur.v_max,
                  "accel": self.controleur.a_max,
-                 "vmax_page": VMAX_PAGE, "accel_page": ACCEL_PAGE,
+                 "vmax_page": VMAX_PAGE, "accel_page": min(ACCEL_PAGE, self.accel_limite),
+                 "avertissement": self.avertissement,
                  "trajet": [[round(p[0]), round(p[1])] for p in self.trajet[::3]],
                  "pose": None if pose is None else {"x": pose[0], "y": pose[1], "cap": pose[2]},
                  "estime_mm": self.estime[0],
@@ -901,7 +926,10 @@ def main():
                             calibration=calibration_utilisee(args.cameras, None if args.roues == "aucun" else args.roues))
         infos["corrections_roues_appliquees"] = pilote.corrections_roues
         infos["vitesse_acceleration"] = {"vmax": args.vmax, "roue_max_mm_s": args.roue_max, "accel": args.accel,
-                                         "freinage": pilote.controleur.a_freinage}
+                                         "accel_appliquee": pilote.controleur.a_max,
+                                         "freinage": pilote.controleur.a_freinage,
+                                         "accel_limite_arduino": round(pilote.accel_limite, 1)}
+        infos["arduino"] = {"reglages": pilote.reglages_arduino, "avertissement": pilote.avertissement}
         infos["stabilisation_cameras"] = bool(P.STABILISATION)
         ecrire_json(os.path.join(args.sortie, "infos.json"), infos)
     except Exception as e:                       # le robot doit pouvoir rouler même sans ces informations

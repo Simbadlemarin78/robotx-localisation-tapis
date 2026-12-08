@@ -65,6 +65,7 @@
       <div id="jeu-evenements"></div>
     </div>
     <div class="bloc">
+      <div id="avertissement" style="display:none; color:#ef4444; font-weight:600; font-size:14px; padding:4px 0"></div>
       <div id="statut">…</div>
       <div class="ligne"><span>Position estimée</span><span id="pose">–</span></div>
       <div class="ligne"><span>Cible</span><span id="cible">–</span></div>
@@ -333,6 +334,8 @@ async function rafraichir() {
       curseurAccel.value = etat.accel; document.getElementById('accel-val').textContent = Math.round(etat.accel) + ' mm/s²';
     }
     document.getElementById('alerte').style.display = (etat.cible && etat.cible.aveugle) ? 'block' : 'none';
+    const av = document.getElementById('avertissement');
+    av.textContent = etat.avertissement || ''; av.style.display = etat.avertissement ? 'block' : 'none';
     caseLoc.parentElement.style.display = etat.fond_localisabilite ? 'block' : 'none';
     if (etat.vraie) {
       document.getElementById('ligne-vraie').style.display = 'flex';

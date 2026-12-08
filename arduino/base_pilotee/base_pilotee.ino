@@ -196,7 +196,15 @@ void setup() {
   }
   demarrerInterruption();
   tPrec = micros();
-  Serial.println("PRET base_pilotee");
+  // Réglages annoncés au Pi (depuis le 08/12/2026) : piloter ne demande jamais
+  // une accélération ou un freinage plus forts que la rampe d'ici. Un programme
+  // qui n'annonce rien est un ancien programme (rampe de 500 mm/s²).
+  Serial.print("PRET base_pilotee accel=");
+  Serial.print((long)ACCEL_MM_S2);
+  Serial.print(" vmax=");
+  Serial.print((long)V_MAX_MM_S);
+  Serial.print(" roue_pas_s=");
+  Serial.println((long)ROUE_MAX_PAS_S);
 }
 
 void loop() {
