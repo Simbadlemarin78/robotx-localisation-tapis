@@ -239,6 +239,8 @@ trône. Le détail des règles : [jeu/README.md](jeu/README.md).
 ```
 python -m scripts.piloter --simulation --depart 250 1000 0 --jeu jaune --vmax 600
 ```
+Une seule simulation à la fois (une seconde sur le même port s'arrête avec un message), PC branché et au calme. Le PC, qui dessine aussi les images des caméras, ne localise que 3 fois par seconde (15 sur le Pi) : depuis le 09/12/2026, le robot simulé ne se croit « à l'estime » (150 mm/s au plus) que si les poses manquent depuis aussi longtemps que sur le Pi, le décalage est affiché au lancement et noté dans `resume.json` (`decalage_sim_s`). Avant, il roulait à l'estime 66 s par match, quelles que soient la vitesse et l'accélération réglées (même match jaune à 1 000 mm/s² : 60 points rentré à 96 s avant, 89 points rentré à 81 s après).
+
 [PC] Partie en accéléré, sans caméra (vérifie qu'aucune pierre ne se touche, dessine `donnees/jeu/partie_jaune.png`) :
 ```
 python -m scripts.simuler_partie
