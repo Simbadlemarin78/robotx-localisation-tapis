@@ -77,6 +77,11 @@ leurs images au même instant, un tour de localisation dure au moins
 --sim-periode (comme sur le Pi), et les poses caméra tremblent en roulant
 (--sim-bruit, vibrations). --sim-horodatage reception reproduit l'ancien
 défaut (image datée à sa réception), --estimateur simple l'ancien estimateur.
+Le PC, qui dessine aussi les images, localise moins souvent que le Pi (3 fois
+par seconde contre 15) : en simulation, le robot ne se croit « à l'estime »
+(150 mm/s au plus) que si les poses manquent depuis aussi longtemps que sur le
+Pi (POSE_ATTENDUE_PI_S, 09/12/2026). Une seule simulation à la fois : une
+seconde sur le même --port-web est refusée.
 """
 
 import argparse
@@ -92,6 +97,7 @@ import signal
 import sys
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -144,6 +150,18 @@ RELOCALISATION_W = 0.6            # rad/s, rotation sur place quand le robot est
 #     pose n'est acceptée depuis RECALAGE_APRES_S : l'estimation repart de là.
 RECHERCHE_GLOBALE_APRES_S = 1.0
 RECALAGE_APRES_S = 0.5
+# Simulation sur un PC plus lent que le Pi (09/12/2026). Les seuils d'âge de la dernière pose
+# (MESURE_FRAICHE_S, RECHERCHE_GLOBALE_APRES_S, RECALAGE_APRES_S) sont réglés pour le Pi : aux
+# matchs du 08/12, il localisait 15 fois par seconde, une pose avait 0,11 s à sa réception et la
+# suivante arrivait 0,07 s plus tard, donc 0,18 s au plus en temps normal (POSE_ATTENDUE_PI_S). En
+# simulation, le PC dessine en plus les images des caméras : 2,5 à 3 tours par seconde seulement,
+# des poses de 0,35 à 0,45 s à leur réception, donc de plus de 0,4 s presque tout le temps. Le robot
+# simulé se croyait alors « à l'estime » et ne dépassait pas ESTIME_VITESSE_MAX (150 mm/s), quelles
+# que soient la vitesse et l'accélération réglées. En simulation, les seuils sont donc décalés de ce
+# que le PC met de plus que le Pi (Pilote.decalage_sim, mesuré en continu) : le robot ralentit quand
+# les poses manquent depuis aussi longtemps que sur le Pi, pas parce que le PC calcule lentement.
+POSE_ATTENDUE_PI_S = 0.18
+DECALAGE_SIM_MAX_S = 1.0          # au-delà, le PC est trop lent pour que la simulation dise grand-chose
 RECALAGE_ACCORD_MM = 40.0
 RECALAGE_ACCORD_DEG = 5.0
 # Perdu près d'un bord ou d'un coin (essai réel du 01/12, 17h33 : arrivé à
@@ -195,6 +213,12 @@ class Pilote:
         self.match_dans_dossier = False  # un match a déjà commencé dans ce dossier
         self.derniere_fusion = {}
         self.calculs_ms = []
+        # Simulation : âge de la pose juste avant la suivante (intervalle entre deux tours + âge à la
+        # réception), sur les derniers tours, et décalage des seuils d'âge qui s'en déduit (seuil()).
+        self.attente_poses = deque(maxlen=40)
+        self.fin_tour = None
+        self.decalage_sim = 0.0
+        self.decalage_annonce = None
 
         largeur, hauteur = (int(v) for v in args.taille.lower().split("x"))
         self.cameras = charger_cameras(args.cameras)
@@ -356,7 +380,7 @@ class Pilote:
                 continue
             initialise = self.estimateur.pose is not None
             age = self.estimateur.age_mesure(time.monotonic()) if initialise else None
-            perdu = age is not None and age > RECHERCHE_GLOBALE_APRES_S
+            perdu = age is not None and age > self.seuil(RECHERCHE_GLOBALE_APRES_S)
             self.tours_perdu = self.tours_perdu + 1 if perdu else 0
             globale = perdu and self.tours_perdu % 2 == 0          # un tour sur deux : toute la carte
             t0 = time.perf_counter()
@@ -404,12 +428,43 @@ class Pilote:
             calcul = (time.perf_counter() - t0) * 1000
             with self.verrou:
                 self.calculs_ms = (self.calculs_ms + [calcul])[-200:]
+            if self.simulation:
+                self.mesurer_decalage(images)
             self.journaliser_cameras(images[0][2], images, resultats, accepte, pose, info, calcul)
 
             if time.monotonic() - t_vue > 0.2:          # images caméra pour la page, 5 fois/s
                 t_vue = time.monotonic()
                 for (v, image, _), (r, ok) in zip(images, resultats):
                     self.publier_camera(v, image, r if ok else None)
+
+    def seuil(self, s):
+        """Seuil d'âge de la dernière pose (MESURE_FRAICHE_S, RECHERCHE_GLOBALE_APRES_S,
+        RECALAGE_APRES_S) : tel quel sur le vrai robot ; en simulation, décalé de ce que ce PC met de
+        plus que le Pi à livrer ses poses (decalage_sim)."""
+        return s + self.decalage_sim
+
+    def mesurer_decalage(self, images):
+        """Simulation, à la fin de chaque tour de localisation : âge qu'aura la pose de ce tour quand
+        la suivante arrivera (âge de l'image la plus récente maintenant + durée du dernier tour), et
+        médiane des derniers tours moins le même âge sur le Pi (POSE_ATTENDUE_PI_S) : decalage_sim."""
+        fin = time.monotonic()
+        if self.fin_tour is not None:
+            self.attente_poses.append(fin - self.fin_tour + fin - max(t for _, _, t in images))
+        self.fin_tour = fin
+        if len(self.attente_poses) < 5:
+            return
+        attente = float(np.median(self.attente_poses))
+        self.decalage_sim = min(max(0.0, attente - POSE_ATTENDUE_PI_S), DECALAGE_SIM_MAX_S)
+        a = self.decalage_annonce
+        if a is None or abs(self.decalage_sim - a) > 0.1:
+            self.decalage_annonce = self.decalage_sim
+            message = (f"Simulation : ce PC livre une pose toutes les {attente:.2f} s environ (âge compris ; "
+                       f"le Pi : {POSE_ATTENDUE_PI_S:.2f} s). Le robot simulé ne se croit à l'estime qu'au-delà "
+                       f"de {self.seuil(MESURE_FRAICHE_S):.2f} s sans pose ({MESURE_FRAICHE_S:.2f} s sur le Pi).")
+            if attente - POSE_ATTENDUE_PI_S > DECALAGE_SIM_MAX_S:
+                message += (" ATTENTION : PC trop lent (autres programmes ? sur batterie ?), "
+                            "le robot simulé roulera souvent à l'estime, donc lentement.")
+            print(message, flush=True)
 
     def recaler(self, t_ref, pose):
         """Pose refusée (trop loin de l'estimation). Vrai s'il faut repartir
@@ -418,7 +473,7 @@ class Pilote:
         acceptée depuis RECALAGE_APRES_S."""
         c, self.candidat = self.candidat, (t_ref, pose)
         age = self.estimateur.age_mesure(t_ref)
-        if c is None or age is None or age < RECALAGE_APRES_S or not (0 < t_ref - c[0] < 1.0):
+        if c is None or age is None or age < self.seuil(RECALAGE_APRES_S) or not (0 < t_ref - c[0] < 1.0):
             return False
         deplacement = composer(inverser(self.estimateur.pose_a(c[0])), self.estimateur.pose_a(t_ref))
         attendue = composer(c[1], deplacement)
@@ -506,7 +561,7 @@ class Pilote:
             chemin = partie is not None and (self.conduite.actif() or (self.perdu and en_partie))
             commande = (0.0, 0.0, 0.0)
             if (cible is not None or chemin) and pose is not None:
-                fraiche = age is not None and age < MESURE_FRAICHE_S
+                fraiche = age is not None and age < self.seuil(MESURE_FRAICHE_S)
                 if not fraiche and (estime[0] > ESTIME_DISTANCE_MAX_MM or estime[1] > ESTIME_ROTATION_MAX_DEG):
                     # Perdu : tourner sur place vers le centre de la table, puis attendre une pose.
                     if not self.perdu:
@@ -735,7 +790,7 @@ class Pilote:
                             "ecart_mm": f["ecart"][0] if f.get("ecart") else None,
                             "ecart_deg": f["ecart"][1] if f.get("ecart") else None,
                             "desaccord": f.get("desaccord") is not None},
-                 "age_mesure_s": age, "mesure_fraiche": age is not None and age < MESURE_FRAICHE_S,
+                 "age_mesure_s": age, "mesure_fraiche": age is not None and age < self.seuil(MESURE_FRAICHE_S),
                  "estimateur": self.args.estimateur,
                  "incertitude": (self.estimateur.incertitude() if hasattr(self.estimateur, "incertitude")
                                  else None),
@@ -883,7 +938,31 @@ def resumer(pilote, journal_cameras=None):
         if ecarts:
             r["ecart_cameras_mm_median"] = round(float(np.median(ecarts)), 1)
     r["corrections_roues"] = getattr(pilote, "corrections_roues", None)
+    if pilote.args.simulation:
+        r["decalage_sim_s"] = round(getattr(pilote, "decalage_sim", 0.0), 2)   # voir POSE_ATTENDUE_PI_S
     return r
+
+
+class ServeurPage(ThreadingHTTPServer):
+    """Serveur de la page. Un seul programme par port : sous Windows, SO_REUSEADDR (que Python met par
+    défaut) laisse un second programme lancé sur le même port le PRENDRE sans rien dire, et le premier
+    continue à calculer en cachette (09/12/2026 : trois simulations à la fois sur le PC de Jean, chacune
+    plus lente). Sous Linux, SO_REUSEADDR sert seulement à relancer tout de suite après un arrêt, et un
+    second programme est refusé quand même."""
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+
+
+def verifier_port_libre(port):
+    """Arrête le programme tout de suite (avant de charger quoi que ce soit) si un autre programme
+    sert déjà une page sur ce port."""
+    try:
+        ServeurPage(("0.0.0.0", port), BaseHTTPRequestHandler).server_close()
+    except OSError:
+        print(f"\nLe port {port} est déjà pris : un autre piloter (ou une simulation) tourne déjà sur ce PC.\n"
+              f"Ferme-le (Ctrl+C dans sa fenêtre), ou choisis une autre page avec --port-web {port + 1}.",
+              flush=True)
+        sys.exit(1)
 
 
 def serveur(pilote, port):
@@ -976,8 +1055,7 @@ def serveur(pilote, port):
                 return
             self.repondre(b"{}", "application/json")
 
-    srv = ThreadingHTTPServer(("0.0.0.0", port), Gestionnaire)
-    srv.daemon_threads = True
+    srv = ServeurPage(("0.0.0.0", port), Gestionnaire)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -1041,6 +1119,7 @@ def main():
     args = ap.parse_args()
     if args.taille is None:
         args.taille = "640x360" if args.simulation else "1152x648"
+    verifier_port_libre(args.port_web)
     args.ligne_de_commande = " ".join(sys.argv)
     debut = datetime.datetime.now()
     args.sortie, message = choisir_dossier(args.sortie, mode_essai(args.jeu, args.simulation), args.nom, debut)

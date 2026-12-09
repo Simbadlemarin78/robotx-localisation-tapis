@@ -194,7 +194,7 @@ def test_recalage_quand_les_cameras_insistent():
     f = FiltreKalman()
     f.initialiser(0.0, (357.0, 777.0, -165.0))
     rouler(f, 0.0, 2.0, (0.0, 0.0, 0.0), (0, 0, 0))
-    p = SimpleNamespace(estimateur=f, candidat=None, recalages=0)
+    p = SimpleNamespace(estimateur=f, candidat=None, recalages=0, seuil=lambda s: s)
     vraie = (486.0, 1063.0, -113.0)
     assert not Pilote.recaler(p, 1.90, vraie)              # première : on attend la confirmation
     assert not Pilote.recaler(p, 1.95, (600.0, 900.0, -60.0))   # pas d'accord avec la précédente
@@ -205,7 +205,7 @@ def test_recalage_quand_les_cameras_insistent():
     g = FiltreKalman()
     g.initialiser(1.9, (357.0, 777.0, -165.0))
     rouler(g, 1.9, 2.0, (0.0, 0.0, 0.0), (0, 0, 0))
-    q = SimpleNamespace(estimateur=g, candidat=None, recalages=0)
+    q = SimpleNamespace(estimateur=g, candidat=None, recalages=0, seuil=lambda s: s)
     Pilote.recaler(q, 1.95, vraie)
     assert not Pilote.recaler(q, 2.0, vraie)
 
