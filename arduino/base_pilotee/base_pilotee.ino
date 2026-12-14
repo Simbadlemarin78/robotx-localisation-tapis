@@ -43,14 +43,16 @@ const float ACCEL_RAD_S2  = 4.0;    // rampe en rotation
 const unsigned long CHIEN_DE_GARDE_MS = 200;
 const unsigned long COUPURE_APRES_MS  = 2000;
 
-// Roues : 0 = avant gauche (X), 1 = avant droite (Y), 2 = arrière gauche (Z), 3 = arrière droite (A)
+// Roues : 0 = arrière droite (X), 1 = arrière gauche (Y), 2 = avant droite (Z), 3 = avant gauche (A).
+// Ordre déduit des tableaux GAUCHE et PIVOT_G ci-dessous, qui font bouger le robot dans le bon sens
+// (calibrations du 08/12/2026) ; l'ancien commentaire donnait l'ordre à l'envers. Broches et tableaux inchangés.
 const uint8_t STEP_PIN[4] = {2, 3, 4, 12};
 const uint8_t DIR_PIN[4]  = {5, 6, 7, 13};
 const uint8_t EN_PIN      = 8;            // commun, actif à 0
 
 // Recopier ici les valeurs CORRIGÉES de test_base_mecanum.ino :
 bool INVERSE[4] = {false, true, false, true};
-//                          AVG AVD ARG ARD   (+1 = la roue pousse le robot vers l'avant)
+//                          ARD ARG AVD AVG   (+1 = la roue pousse le robot vers l'avant)
 const int8_t AVANCER[4] = { 1,  1,  1,  1};
 const int8_t GAUCHE[4]  = {-1,  1,  1, -1};
 const int8_t PIVOT_G[4] = { 1, -1,  1, -1};
