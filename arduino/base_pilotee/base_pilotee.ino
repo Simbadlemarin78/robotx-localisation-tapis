@@ -26,13 +26,10 @@
 // ---------- Réglages : À VÉRIFIER AVEC TON test_base_mecanum.ino ----------
 const float MICROPAS      = 8.0;    // TMC2209 sans cavaliers = 1/8 de pas
 const float DIAMETRE_MM   = 64.26;   // diamètre des roues mecanum
-const float L_MM          = 219.25; // demi-empattement avant-arrière + demi-voie gauche-droite : base d'essai
-                                    // du 14/12/2026, roues à 218 mm (avant-arrière), 226 mm de voie à
-                                    // l'avant et 215 mm à l'arrière, de centre à centre -> 109 + 110,25
-                                    // (moyenne des deux voies). Deux voies différentes avec un seul L_MM :
-                                    // pas de glissement en plus, le robot tourne juste autour d'un point
-                                    // 2,75 mm devant le milieu des roues, que la calibration retrouve.
-                                    // Avant : 226 (202 × 250, suspension arrière provisoire du 08/12).
+const float L_MM          = 213.5;  // demi-empattement avant-arrière + demi-voie gauche-droite : base du
+                                    // 14/12/2026 après-midi, roues à 203 mm (avant-arrière) et 224 mm
+                                    // (gauche-droite) de centre à centre -> 101,5 + 112.
+                                    // Avant : 219,25 (base d'essai du 14/12 matin), 226 (08/12).
 const float V_MAX_MM_S    = 1000.0; // plafond de sécurité, quelle que soit la consigne (600 avant le 08/12/2026 ;
                                     // la vraie limite est maintenant le plafond par roue, ROUE_MAX_PAS_S)
 const float W_MAX_RAD_S   = 3.0;
@@ -46,20 +43,19 @@ const float ACCEL_RAD_S2  = 4.0;    // rampe en rotation
 const unsigned long CHIEN_DE_GARDE_MS = 200;
 const unsigned long COUPURE_APRES_MS  = 2000;
 
-// Roues : 0 = arrière droite (X), 1 = arrière gauche (Y), 2 = avant gauche (Z), 3 = avant droite (A).
-// Sur la base d'essai du 14/12/2026, les deux moteurs avant sont branchés à l'envers de la base d'avant
-// (où Z = avant droite et A = avant gauche) : les trois tableaux INVERSE, GAUCHE et PIVOT_G suivent ce
-// branchement. Pour revenir à l'ancien, échanger les deux dernières valeurs de chacun. Broches inchangées.
+// Roues : 0 = arrière gauche (X), 1 = arrière droite (Y), 2 = avant gauche (Z), 3 = avant droite (A).
+// C'est le branchement de la base du 14/12/2026 après-midi : les tableaux INVERSE, GAUCHE et PIVOT_G
+// ci-dessous le suivent (gauche et droite échangées par rapport à la base du 08/12). Broches inchangées.
 const uint8_t STEP_PIN[4] = {2, 3, 4, 12};
 const uint8_t DIR_PIN[4]  = {5, 6, 7, 13};
 const uint8_t EN_PIN      = 8;            // commun, actif à 0
 
 // Recopier ici les valeurs CORRIGÉES de test_base_mecanum.ino :
-bool INVERSE[4] = {false, true, true, false};
-//                          ARD ARG AVG AVD   (+1 = la roue pousse le robot vers l'avant)
+bool INVERSE[4] = {true, false, true, false};
+//                          ARG ARD AVG AVD   (+1 = la roue pousse le robot vers l'avant)
 const int8_t AVANCER[4] = { 1,  1,  1,  1};
-const int8_t GAUCHE[4]  = {-1,  1, -1,  1};
-const int8_t PIVOT_G[4] = { 1, -1, -1,  1};
+const int8_t GAUCHE[4]  = { 1, -1, -1,  1};
+const int8_t PIVOT_G[4] = {-1,  1, -1,  1};
 
 // ---------- Interruption à 10 kHz : impulsions STEP ----------
 const float F_ISR = 10000.0;
