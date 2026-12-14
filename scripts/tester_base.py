@@ -27,7 +27,7 @@ PERIODE = 0.02          # consigne renvoyée 50 fois/s, comme piloter.py (chien 
 
 # Ce que chaque roue doit faire. « avant » = la roue tourne comme pour faire
 # avancer le robot. Roues : AVG avant gauche, AVD avant droite, ARG arrière
-# gauche, ARD arrière droite (moteurs A, Z, Y, X du CNC Shield).
+# gauche, ARD arrière droite (prises du CNC Shield : voir base_pilotee.ino).
 MOUVEMENTS = [
     ("avancer", (1, 0, 0), "AVG avant, AVD avant, ARG avant, ARD avant"),
     ("reculer", (-1, 0, 0), "AVG arrière, AVD arrière, ARG arrière, ARD arrière"),

@@ -46,19 +46,20 @@ const float ACCEL_RAD_S2  = 4.0;    // rampe en rotation
 const unsigned long CHIEN_DE_GARDE_MS = 200;
 const unsigned long COUPURE_APRES_MS  = 2000;
 
-// Roues : 0 = arrière droite (X), 1 = arrière gauche (Y), 2 = avant droite (Z), 3 = avant gauche (A).
-// Ordre déduit des tableaux GAUCHE et PIVOT_G ci-dessous, qui font bouger le robot dans le bon sens
-// (calibrations du 08/12/2026) ; l'ancien commentaire donnait l'ordre à l'envers. Broches et tableaux inchangés.
+// Roues : 0 = arrière droite (X), 1 = arrière gauche (Y), 2 = avant gauche (Z), 3 = avant droite (A).
+// Sur la base d'essai du 14/12/2026, les deux moteurs avant sont branchés à l'envers de la base d'avant
+// (où Z = avant droite et A = avant gauche) : les trois tableaux INVERSE, GAUCHE et PIVOT_G suivent ce
+// branchement. Pour revenir à l'ancien, échanger les deux dernières valeurs de chacun. Broches inchangées.
 const uint8_t STEP_PIN[4] = {2, 3, 4, 12};
 const uint8_t DIR_PIN[4]  = {5, 6, 7, 13};
 const uint8_t EN_PIN      = 8;            // commun, actif à 0
 
 // Recopier ici les valeurs CORRIGÉES de test_base_mecanum.ino :
-bool INVERSE[4] = {false, true, false, true};
-//                          ARD ARG AVD AVG   (+1 = la roue pousse le robot vers l'avant)
+bool INVERSE[4] = {false, true, true, false};
+//                          ARD ARG AVG AVD   (+1 = la roue pousse le robot vers l'avant)
 const int8_t AVANCER[4] = { 1,  1,  1,  1};
-const int8_t GAUCHE[4]  = {-1,  1,  1, -1};
-const int8_t PIVOT_G[4] = { 1, -1,  1, -1};
+const int8_t GAUCHE[4]  = {-1,  1, -1,  1};
+const int8_t PIVOT_G[4] = { 1, -1, -1,  1};
 
 // ---------- Interruption à 10 kHz : impulsions STEP ----------
 const float F_ISR = 10000.0;
