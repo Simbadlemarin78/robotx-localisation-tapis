@@ -26,10 +26,13 @@
 // ---------- Réglages : À VÉRIFIER AVEC TON test_base_mecanum.ino ----------
 const float MICROPAS      = 8.0;    // TMC2209 sans cavaliers = 1/8 de pas
 const float DIAMETRE_MM   = 64.26;   // diamètre des roues mecanum
-const float L_MM          = 226.0;  // demi-empattement avant-arrière + demi-voie gauche-droite : base avec
-                                    // la suspension arrière provisoire (08/12/2026), roues à 202 mm
-                                    // (avant-arrière) et 250 mm (gauche-droite) de centre à centre
-                                    // -> 101 + 125. Avant : 219,5 (204 × 235, base rigide du 07/12).
+const float L_MM          = 219.25; // demi-empattement avant-arrière + demi-voie gauche-droite : base d'essai
+                                    // du 14/12/2026, roues à 218 mm (avant-arrière), 226 mm de voie à
+                                    // l'avant et 215 mm à l'arrière, de centre à centre -> 109 + 110,25
+                                    // (moyenne des deux voies). Deux voies différentes avec un seul L_MM :
+                                    // pas de glissement en plus, le robot tourne juste autour d'un point
+                                    // 2,75 mm devant le milieu des roues, que la calibration retrouve.
+                                    // Avant : 226 (202 × 250, suspension arrière provisoire du 08/12).
 const float V_MAX_MM_S    = 1000.0; // plafond de sécurité, quelle que soit la consigne (600 avant le 08/12/2026 ;
                                     // la vraie limite est maintenant le plafond par roue, ROUE_MAX_PAS_S)
 const float W_MAX_RAD_S   = 3.0;
