@@ -15,7 +15,8 @@ Le port est trouvé tout seul (la carte qui répond « PRET came ») ; sinon
 éteintes, servo relâché (et la carte coupe tout seule au bout de 1 s sans
 nouvelles du Pi).
 
-Mode --regler : taper une commande puis Entrée.
+Mode --regler : taper une commande puis Entrée. Les angles sont de vrais
+degrés, de 0 à la course du servo (course_servo_deg dans config/came.json).
   +  -      un degré de plus / de moins        ++  --   dix degrés
   75        aller à 75°
   t  p  b   enregistrer l'angle actuel comme position transport / prise / bascule
@@ -32,9 +33,9 @@ from tapis import came as C
 NOMS = {"t": "transport", "p": "prise", "b": "bascule"}
 
 
-def ouvrir_came(args):
+def ouvrir_came(args, course_deg=180.0):
     if args.simulation:
-        return C.CameSimulee()
+        return C.CameSimulee(course_deg=course_deg)
     port = args.port
     if port in (None, "auto"):
         print("Je cherche la carte de la came sur les ports série (chaque essai redémarre la carte)...", flush=True)
@@ -46,7 +47,7 @@ def ouvrir_came(args):
                              "  - moniteur série de l'IDE Arduino fermé ?\n"
                              "  python3 -m scripts.tester_came --lister   montre ce qui répond sur chaque port.")
     print(f"Carte de la came : {port}", flush=True)
-    return C.LiaisonCame(port)
+    return C.LiaisonCame(port, course_deg=course_deg)
 
 
 def afficher_etat(liaison):
@@ -132,8 +133,11 @@ def test_guide(liaison, reglages, auto=False):
 
 def regler(liaison, reglages, chemin, lignes=None):
     """Boucle de réglage des angles. `lignes` : commandes données d'avance (essais)."""
-    angle = float(reglages["angles_deg"]["transport"])
+    course = float(reglages.get("course_servo_deg", 180.0))
+    angle = min(course, max(0.0, float(reglages["angles_deg"]["transport"])))
     pompes = False
+    print(f"Course du servo : {course:.0f}° (course_servo_deg). Les angles sont de vrais degrés, de 0 à {course:.0f}.",
+          flush=True)
     print(f"MAINS LOIN DE LA CAME : elle va en position de transport ({angle:.1f}°), d'un coup la première fois.",
           flush=True)
     liaison.angle(angle)
@@ -148,7 +152,7 @@ def regler(liaison, reglages, chemin, lignes=None):
             break
         pas = {"+": 1.0, "-": -1.0, "++": 10.0, "--": -10.0}.get(c)
         if pas is not None:
-            angle = min(180.0, max(0.0, angle + pas))
+            angle = min(course, max(0.0, angle + pas))
             liaison.angle(angle)
         elif c in NOMS:
             C.enregistrer_angle(NOMS[c], angle, chemin)
@@ -166,7 +170,7 @@ def regler(liaison, reglages, chemin, lignes=None):
             afficher_etat(liaison)
         else:
             try:
-                angle = min(180.0, max(0.0, float(c.replace(",", "."))))
+                angle = min(course, max(0.0, float(c.replace(",", "."))))
                 liaison.angle(angle)
             except ValueError:
                 print("  commande inconnue (+ - ++ -- un angle, t p b, a, l, e, q)", flush=True)
@@ -197,7 +201,7 @@ def main():
         lister()
         return
     reglages = C.charger_reglages(args.config)
-    liaison = ouvrir_came(args)
+    liaison = ouvrir_came(args, course_deg=float(reglages["course_servo_deg"]))
     for m in list(liaison.messages):
         print("Carte :", m, flush=True)
     try:

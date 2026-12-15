@@ -301,10 +301,12 @@ class Pilote:
         self.came, self.gestes = None, []
         if getattr(args, "came", None):
             from tapis.came import Came, charger_reglages, ouvrir
-            liaison = ouvrir(args.came, simulation=args.simulation, exclure=(args.port,))
+            reglages_came = charger_reglages()
+            liaison = ouvrir(args.came, simulation=args.simulation, exclure=(args.port,),
+                             course_deg=reglages_came["course_servo_deg"])
             for m in list(liaison.messages):
                 print("Came :", m, flush=True)
-            self.came = Came(liaison, charger_reglages())
+            self.came = Came(liaison, reglages_came)
             a = self.came.reglages["angles_deg"]
             print(f"Came : {liaison.nom}{'' if args.simulation else ' sur ' + str(liaison.port)} ; angles "
                   f"transport {a['transport']}°, prise {a['prise']}°, bascule {a['bascule']}° (config/came.json)",

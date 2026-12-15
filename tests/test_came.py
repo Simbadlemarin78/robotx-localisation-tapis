@@ -58,6 +58,28 @@ def test_liaison_serie():
     assert ecrit.count("?\n") >= 2                       # signes de vie (sans eux, la carte coupe tout)
 
 
+def test_servo_de_270_degres():
+    """Servo dont la course fait 270° : on parle en vrais degrés, la carte reçoit la place sur la course
+    (0 à 180). 135° réels = milieu de course = « A 90 »."""
+    s = SerieFactice(["PRET came servo=9 pompes=5 vanne=-1", "E 0 60.0 90.0 0 100"])
+    l = C.LiaisonCame(serie=s, signe_de_vie_s=0.05, attente_pret_s=1.0, course_deg=270.0)
+    time.sleep(0.2)
+    e = l.etat()
+    assert e["angle"] == 90.0 and e["vise"] == 135.0                  # 60 et 90 sur la course -> vrais degrés
+    l.vitesse(120)
+    l.angle(135)
+    l.angle(90)
+    l.angle(400)                                                      # au-delà de la course : borné
+    l.fermer()
+    ecrit = "".join(s.ecrit)
+    assert "M 80\n" in ecrit and "A 90.0\n" in ecrit and "A 60.0\n" in ecrit and "A 180.0\n" in ecrit
+    sim = C.CameSimulee(course_deg=270.0)
+    sim.angle(250.0)
+    assert sim.etat()["angle"] == 250.0                               # la came simulée va jusqu'à 270°
+    assert C.charger_reglages(None)["course_servo_deg"] == 180.0     # sans fichier : servo de 180°
+    assert C.charger_reglages()["course_servo_deg"] in (180.0, 270.0)
+
+
 def test_mauvaise_carte_signalee():
     s = SerieFactice(["PRET base_pilotee accel=2000 vmax=1000 roue_pas_s=6500"])
     l = C.LiaisonCame(serie=s, signe_de_vie_s=0.05, attente_pret_s=0.3)
@@ -114,6 +136,12 @@ def test_regler_les_angles(tmp_path):
     a = json.loads(chemin.read_text(encoding="utf-8"))["angles_deg"]
     assert (a["prise"], a["transport"], a["bascule"]) == (101.0, 89.0, 60.0)
     assert ("P 1" in [c for _, c in liaison.commandes])
+    # servo de 270° : le réglage va jusqu'à 270° (et pas plus)
+    r["course_servo_deg"], r["angles_deg"]["transport"] = 270.0, 135.0
+    liaison = C.CameSimulee(course_deg=270.0)
+    tester_came.regler(liaison, r, str(chemin), lignes=["250", "++", "++", "++", "b", "q"])
+    assert json.loads(chemin.read_text(encoding="utf-8"))["angles_deg"]["bascule"] == 270.0
+    assert [c for _, c in liaison.commandes][0] == "A 135.0"
 
 
 class ConducteurAvecCame(ConducteurSimule):

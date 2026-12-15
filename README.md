@@ -297,6 +297,16 @@ répond `PRET came ...` au démarrage puis `E <pompes> <angle> <visé> <vanne>
 <millis>` 10 fois par seconde. Sans nouvelles du Pi pendant 1 s, elle éteint
 les pompes et relâche le servo (le Pi envoie un signe de vie toutes les 0,25 s).
 
+**Vrais degrés (15/12/2026).** Pour la carte, `A` est la place du servo sur sa
+course : 0 = impulsion de 500 µs, 180 = 2500 µs. Le servo de Jean (DS3240MG) est
+la version 270° : 70 tapés faisaient environ 100° en vrai. `course_servo_deg`
+(`config/came.json`, 270 ici, 180 par défaut) dit combien de vrais degrés fait
+cette course ; `tapis/came.py` (LiaisonCame) convertit les angles, la vitesse et
+l'état. Partout ailleurs (réglage, `config/came.json`, page de pilotage) les
+angles sont de vrais degrés, de 0 à `course_servo_deg`. Rien à téléverser quand
+on change cette valeur. Si un angle tapé ne donne pas le bon angle réel :
+nouvelle course = course actuelle × angle vu / angle tapé.
+
 ```
 # [Pi] la came seule, sur la table (la base ne bouge pas) — MAINS LOIN DE LA CAME
 python3 -m scripts.tester_came --lister      # quelle carte sur quel port ?
@@ -322,7 +332,7 @@ emplacements restent virtuels. Les gestes sont notés dans `resume.json`
 |---|---|
 | `arduino/came/came.ino` | carte de la came : servo (déplacement à vitesse réglée), pompes, vanne, chien de garde |
 | `tapis/came.py` | liaison série, came simulée, gestes (`preparer`, `aspirer`, `pris`, `lacher`, `basculer`, `fin`), réglages |
-| `config/came.json` | angles des positions, vitesse du servo, temps de prise et de lâcher |
+| `config/came.json` | course du servo (180 ou 270°), angles des positions, vitesse du servo, temps de prise et de lâcher |
 | `scripts/tester_came.py` | test de la came sur la table, réglage des angles |
 | `arduino/came/cablage_came.png` (`.svg`) | schéma de câblage des premiers essais : 3 pompes, sans protections |
 | `arduino/came/cablage_came_complet.png` (`.svg`) | schéma complet pour le PCB : fusible, diode, résistances de grille |

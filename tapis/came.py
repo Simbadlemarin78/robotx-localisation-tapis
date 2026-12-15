@@ -18,6 +18,13 @@ Trois couches :
 Les angles du servo pour chaque position (transport, prise, bascule) se
 règlent sans mesurer : scripts/tester_came.py --regler fait tourner la came
 degré par degré, et enregistre l'angle quand la position est bonne à l'œil.
+
+Les angles sont de VRAIS degrés. La carte, elle, ne connaît que la place du
+servo sur sa course, notée de 0 (impulsion la plus courte) à 180 (la plus
+longue) ; `course_servo_deg` (config/came.json) dit combien de vrais degrés fait
+cette course : 180 ou 270 selon le modèle du servo. La conversion est faite ici
+(LiaisonCame), pas dans la carte : changer de servo ne demande pas de
+téléverser.
 """
 
 import copy
@@ -32,9 +39,12 @@ CHEMIN_CONFIG = os.path.join(os.path.dirname(__file__), "..", "config", "came.js
 POSITIONS = ("transport", "prise", "bascule")
 
 REGLAGES_DEFAUT = {
-    # Angles du servo (degrés, 0 à 180) : valeurs d'attente, à régler avec scripts/tester_came.py --regler.
+    # Course du servo : vrais degrés entre l'impulsion la plus courte et la plus longue (180 ou 270 selon le modèle).
+    "course_servo_deg": 180.0,
+    # Angles du servo (vrais degrés, de 0 à course_servo_deg) : valeurs d'attente, à régler avec
+    # scripts/tester_came.py --regler.
     "angles_deg": {"transport": 90.0, "prise": 90.0, "bascule": 0.0},
-    "vitesse_servo_deg_s": 120.0,      # le servo tourne au plus à cette vitesse (0 : d'un coup)
+    "vitesse_servo_deg_s": 120.0,      # le servo tourne au plus à cette vitesse, en vrais degrés (0 : d'un coup)
     "temps_vide_s": 0.6,               # pompes allumées au contact : la pile est tenue au bout de ce temps
     "temps_lacher_s": 0.4,             # pompes éteintes : la pile est lâchée au bout de ce temps
     "temps_bascule_s": 1.0,            # quart de tour de la came
@@ -94,11 +104,16 @@ class LiaisonCame:
     """Liaison USB série avec arduino/came/came.ino.
 
     `serie` : objet déjà ouvert qui a write/readline (essais sans matériel) ;
-    sinon le port est ouvert ici (python3-serial)."""
+    sinon le port est ouvert ici (python3-serial).
+    `course_deg` : vrais degrés que fait le servo sur toute sa course (180 ou
+    270). Angles et vitesses sont donnés et rendus ici en vrais degrés ; la
+    carte reçoit la place sur la course, de 0 à 180."""
 
     nom = "carte de la came"
 
-    def __init__(self, port=None, debit=115200, serie=None, signe_de_vie_s=0.25, attente_pret_s=4.0):
+    def __init__(self, port=None, debit=115200, serie=None, signe_de_vie_s=0.25, attente_pret_s=4.0,
+                 course_deg=180.0):
+        self.course_deg = float(course_deg)
         if serie is None:
             import serial                # importé ici : la simulation n'en a pas besoin
             serie = serial.Serial(port, debit, timeout=0.1)
@@ -154,10 +169,11 @@ class LiaisonCame:
         self._ecrire("P 1" if oui else "P 0")
 
     def angle(self, a):
-        self._ecrire(f"A {float(a):.1f}")
+        a = min(self.course_deg, max(0.0, float(a)))
+        self._ecrire(f"A {a * 180.0 / self.course_deg:.1f}")
 
     def vitesse(self, deg_s):
-        self._ecrire(f"M {float(deg_s):.0f}")
+        self._ecrire(f"M {max(0.0, float(deg_s)) * 180.0 / self.course_deg:.0f}")
 
     def lacher(self):
         self._ecrire("L")
@@ -167,10 +183,13 @@ class LiaisonCame:
 
     def etat(self):
         """Dernier état reçu : pompes, angle (None : servo pas encore commandé),
-        vise, vanne, frais (reçu il y a moins de 0,5 s)."""
+        vise, vanne, frais (reçu il y a moins de 0,5 s). Angles en vrais degrés."""
         with self.verrou:
             e = dict(self._etat) if self._etat else {"pompes": False, "angle": None, "vise": None, "vanne": False}
             e["frais"] = self.t_etat is not None and time.monotonic() - self.t_etat < 0.5
+        for cle in ("angle", "vise"):
+            if e.get(cle) is not None:
+                e[cle] = round(e[cle] * self.course_deg / 180.0, 1)
         return e
 
     def fermer(self):
@@ -189,7 +208,8 @@ class CameSimulee:
 
     nom = "came simulée"
 
-    def __init__(self, horloge=time.monotonic):
+    def __init__(self, horloge=time.monotonic, course_deg=180.0):
+        self.course_deg = float(course_deg)
         self.horloge = horloge
         self.messages = deque(["PRET came (simulée)"], maxlen=50)
         self.pret = threading.Event()
@@ -219,7 +239,7 @@ class CameSimulee:
 
     def angle(self, a):
         self._noter(f"A {float(a):.1f}")
-        a = min(180.0, max(0.0, float(a)))
+        a = min(self.course_deg, max(0.0, float(a)))
         self._vise = a
         if self._angle is None:
             self._angle = a
@@ -291,17 +311,18 @@ def trouver_port_came(exclure=()):
     return None
 
 
-def ouvrir(port="auto", simulation=False, exclure=()):
+def ouvrir(port="auto", simulation=False, exclure=(), course_deg=180.0):
     """La liaison avec la came : simulée, sur le port donné, ou trouvée toute
-    seule (« auto ») parmi les ports série qui ne sont pas dans `exclure`."""
+    seule (« auto ») parmi les ports série qui ne sont pas dans `exclure`.
+    `course_deg` : course du servo en vrais degrés (réglage course_servo_deg)."""
     if simulation or port == "simulation":
-        return CameSimulee()
+        return CameSimulee(course_deg=course_deg)
     if port in (None, "", "auto"):
         port = trouver_port_came(exclure)
         if port is None:
             raise RuntimeError("carte de la came introuvable : aucun port série ne répond « PRET came ». "
                                "Câble USB branché sur le Pi ? Programme arduino/came/came.ino téléversé ?")
-    return LiaisonCame(port)
+    return LiaisonCame(port, course_deg=course_deg)
 
 
 # ------------------------------------------------------------ la came

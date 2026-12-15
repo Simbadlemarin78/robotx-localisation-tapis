@@ -17,9 +17,11 @@
 
   Le Pi envoie une commande par ligne (115200 bauds, fin de ligne « \n ») :
       P 1 / P 0     pompes allumées / éteintes
-      A <angle>     la came va à cet angle (degrés, 0 à 180, décimales permises),
-                    à la vitesse réglée par M
-      M <deg/s>     vitesse du servo (0 = d'un coup)
+      A <angle>     la came va à cette place sur la course du servo : 0 = impulsion la plus
+                    courte, 180 = la plus longue (décimales permises), à la vitesse réglée par M.
+                    Ce ne sont de vrais degrés que pour un servo de 180° : pour un 270°, le Pi
+                    fait la conversion (course_servo_deg dans config/came.json, tapis/came.py)
+      M <unités/s>  vitesse du servo, dans la même unité que A (0 = d'un coup)
       L             lâcher : pompes éteintes et vanne ouverte DUREE_VANNE_MS
       O             tout couper : pompes éteintes, servo relâché (plus de couple)
       ?             demande d'état (sert aussi de signe de vie)
@@ -49,7 +51,7 @@ const bool VANNE_ACTIF_HAUT = true;
 const unsigned long DUREE_VANNE_MS = 300;     // vanne ouverte après un lâcher
 const unsigned long CHIEN_DE_GARDE_MS = 1000; // plus rien du Pi : tout s'arrête
 const float ANGLE_MIN = 0.0, ANGLE_MAX = 180.0;
-const int IMPULSION_MIN_US = 500, IMPULSION_MAX_US = 2500;   // 0° et 180° : plage du DS3240MG (500 à 2500 µs)
+const int IMPULSION_MIN_US = 500, IMPULSION_MAX_US = 2500;   // A 0 et A 180 : toute la course du DS3240MG (500 à 2500 µs)
 
 const int NB_POMPES = sizeof(POMPES_PIN) / sizeof(POMPES_PIN[0]);
 

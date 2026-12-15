@@ -1,9 +1,11 @@
 {
-  "_commentaire": "Came à ventouses (tapis/came.py, arduino/came/came.ino). Angles du servo en degrés (0 à 180) : à régler sur le robot avec « python3 -m scripts.tester_came --regler », qui les écrit ici. Une clé absente reprend la valeur par défaut de tapis/came.py.",
+  "_commentaire": "Came à ventouses (tapis/came.py, arduino/came/came.ino). Angles du servo en VRAIS degrés (de 0 à course_servo_deg) : à régler sur le robot avec « python3 -m scripts.tester_came --regler », qui les écrit ici. Une clé absente reprend la valeur par défaut de tapis/came.py.",
+  "_course_servo_deg": "Vrais degrés que fait le servo entre l'impulsion la plus courte (500 µs) et la plus longue (2500 µs). DS3240MG de Jean : version 270° (15/12/2026 : 70 tapés avec une course réglée à 180 ont fait environ 95 à 105° à l'œil). Si un angle tapé ne donne pas le bon angle réel, corriger ici : course = course actuelle × angle vu / angle tapé.",
+  "course_servo_deg": 270.0,
   "angles_deg": {
-    "_source": "Valeurs d'attente (15/12/2026), pas encore réglées sur la vraie came.",
-    "transport": 90.0,
-    "prise": 90.0,
+    "_source": "Valeurs d'attente (15/12/2026), pas encore réglées sur la vraie came : 135 = milieu de la course.",
+    "transport": 135.0,
+    "prise": 135.0,
     "bascule": 0.0
   },
   "vitesse_servo_deg_s": 120.0,
