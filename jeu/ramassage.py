@@ -75,8 +75,20 @@ RAMASSAGE_DEFAUT = {
 }
 
 
-def charger(chemin=CHEMIN_RAMASSAGE):
-    """config/ramassage.json par-dessus les valeurs par défaut (clé absente = défaut)."""
+def lire_paires(mots):
+    """Le plan donné dans la commande (« bord_bas_750 B1 centre_bas D1 ») -> [[carrière, zone], ...] ;
+    rien -> None (le plan du fichier). Les noms sont ceux du jaune ; minuscules et majuscules acceptées."""
+    if not mots:
+        return None
+    if len(mots) % 2:
+        raise ValueError("le plan se donne par paires « carrière zone », par exemple : bord_bas_750 B1 "
+                         f"(reçu : {' '.join(mots)})")
+    return [[mots[i].lower(), mots[i + 1].upper()] for i in range(0, len(mots), 2)]
+
+
+def charger(chemin=CHEMIN_RAMASSAGE, plan=None):
+    """config/ramassage.json par-dessus les valeurs par défaut (clé absente = défaut). `plan` : celui de la
+    commande, à la place de celui du fichier."""
     r = copy.deepcopy(RAMASSAGE_DEFAUT)
     if chemin and os.path.exists(chemin):
         with open(chemin, encoding="utf-8") as f:
@@ -88,6 +100,8 @@ def charger(chemin=CHEMIN_RAMASSAGE):
                 r[cle].update({k: v for k, v in val.items() if not k.startswith("_")})
             else:
                 r[cle] = val
+    if plan is not None:
+        r["plan"] = plan
     verifier(r)
     return r
 
@@ -103,20 +117,20 @@ def verifier(r):
     if not 1 <= int(c["pierres"]) <= T.PIERRES_PAR_CARRIERE:
         raise ValueError(f"config/ramassage.json : came.pierres doit être entre 1 et {T.PIERRES_PAR_CARRIERE}")
     if not r["plan"]:
-        raise ValueError("config/ramassage.json : le plan est vide")
+        raise ValueError("le plan est vide")
     vues = set()
     for i, tour in enumerate(r["plan"], 1):
         if len(tour) != 2:
-            raise ValueError(f"config/ramassage.json : tour {i} du plan : attendu [carrière, zone], lu {tour}")
+            raise ValueError(f"plan, tour {i} du plan : attendu [carrière, zone], lu {tour}")
         carriere, zone = tour
         if carriere not in T.CARRIERES:
-            raise ValueError(f"config/ramassage.json : tour {i} : carrière inconnue « {carriere} » "
+            raise ValueError(f"plan, tour {i} : carrière inconnue « {carriere} » "
                              f"(au choix : {', '.join(T.CARRIERES)})")
         if zone not in T.MURS_JAUNE:
-            raise ValueError(f"config/ramassage.json : tour {i} : « {zone} » n'est pas une zone de mur "
+            raise ValueError(f"plan, tour {i} : « {zone} » n'est pas une zone de mur "
                              f"(au choix : {', '.join(T.MURS_JAUNE)} ; les tours demandent des pierres debout)")
         if carriere in vues:
-            raise ValueError(f"config/ramassage.json : la carrière « {carriere} » est deux fois dans le plan")
+            raise ValueError(f"plan : la carrière « {carriere} » est deux fois dans le plan")
         vues.add(carriere)
 
 

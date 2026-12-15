@@ -66,6 +66,17 @@ def test_plan_refuse(tmp_path, plan, message):
         R.charger(str(chemin))
 
 
+def test_plan_donne_dans_la_commande():
+    assert R.lire_paires([]) is None and R.lire_paires(None) is None
+    assert R.lire_paires(["bord_bas_750", "b1", "Centre_Bas", "d1"]) == [["bord_bas_750", "B1"], ["centre_bas", "D1"]]
+    with pytest.raises(ValueError, match="paires"):
+        R.lire_paires(["bord_bas_750"])
+    r = R.charger(None, plan=[["centre_haut", "P"]])
+    assert [(a.type, a.cible) for a in R.actions(r)] == [("prendre", "centre_haut"), ("poser", "P")]
+    with pytest.raises(ValueError, match="pas une zone de mur"):
+        R.charger(None, plan=[["centre_haut", "T4"]])
+
+
 def test_came_placee_la_ou_elle_est():
     r = R.charger(None)
     r["came"].update(face_ventouses_mm=150.0, decalage_mm=20.0, enfoncement_mm=5.0)

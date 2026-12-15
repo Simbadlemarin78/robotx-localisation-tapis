@@ -1163,25 +1163,28 @@ def main():
     ap.add_argument("--essai-prise", choices=sorted(CARRIERES), default=None,
                     help="essai : le robot va prendre cette carrière avec la came, revient à son point de "
                          "départ, et s'arrête (bouton « Démarrer » de la page). Couleur : --jeu (jaune par défaut)")
-    ap.add_argument("--ramassage", nargs="?", const="config/ramassage.json", default=None,
-                    help="VRAIE partie de ramassage (jeu/ramassage.py) : la came prend de vraies pierres dans "
-                         "les carrières du plan et les pose dans les murs de notre château, puis le robot rentre "
-                         "(réglages : config/ramassage.json, ou le fichier donné). Avec --came. Couleur : --jeu "
-                         "(jaune par défaut)")
+    ap.add_argument("--ramassage", nargs="*", metavar="CARRIERE_ZONE", default=None,
+                    help="au lieu d'un match : la came prend de VRAIES pierres et les pose dans nos murs "
+                         "(jeu/ramassage.py), puis le robot rentre. Par paires carrière zone, dans l'ordre, ex. "
+                         "« --ramassage bord_bas_750 B1 centre_bas D1 » ; sans paire, le plan de "
+                         "config/ramassage.json. Avec --came. Couleur : --jeu (jaune par défaut)")
+    ap.add_argument("--config-ramassage", default="config/ramassage.json",
+                    help="--ramassage : fichier des réglages (came, encombrement du robot, plan par défaut)")
     args = ap.parse_args()
-    if (args.essai_prise or args.ramassage) and not args.jeu:
+    if (args.essai_prise or args.ramassage is not None) and not args.jeu:
         args.jeu = "jaune"
-    if args.ramassage and args.essai_prise:
+    if args.ramassage is not None and args.essai_prise:
         ap.error("--ramassage et --essai-prise ne vont pas ensemble")
     reglages_ramassage = None
-    if args.ramassage:
+    if args.ramassage is not None:
         from jeu import ramassage
-        chemin = args.ramassage if os.path.isabs(args.ramassage) or os.path.exists(args.ramassage) else \
-            os.path.join(os.path.dirname(__file__), "..", args.ramassage)
+        chemin = args.config_ramassage
+        if not os.path.isabs(chemin) and not os.path.exists(chemin):
+            chemin = os.path.join(os.path.dirname(__file__), "..", chemin)
         try:
-            reglages_ramassage = ramassage.charger(chemin)
+            reglages_ramassage = ramassage.charger(chemin, plan=ramassage.lire_paires(args.ramassage))
         except (ValueError, OSError) as e:
-            raise SystemExit(f"Réglages du ramassage illisibles : {e}")
+            raise SystemExit(f"Ramassage impossible : {e}")
         args.nom = args.nom or "ramassage"
     if args.taille is None:
         args.taille = "640x360" if args.simulation else "1152x648"

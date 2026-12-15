@@ -14,6 +14,7 @@ la garde.
   python -m scripts.simuler_partie --adversaire 1100 1000 0      # robot adverse immobile à cet endroit
   python -m scripts.simuler_partie --bruit 5                     # erreur de position de 5 mm
   python -m scripts.simuler_partie --ramassage --vitesse 250     # vraie partie de ramassage (config/ramassage.json)
+  python -m scripts.simuler_partie --ramassage bord_bas_750 B1   # ... avec ce plan (paires carrière zone)
 Image : donnees/jeu/partie_<couleur>.png (carte, pierres, trajet du robot).
 """
 
@@ -153,15 +154,20 @@ def main():
     ap.add_argument("--duree-match", type=float, default=100.0, help="100 = règlement ; 0 = sans limite")
     ap.add_argument("--bruit", type=float, default=0.0, help="erreur de position simulée (mm)")
     ap.add_argument("--graine", type=int, default=1, help="tirage au hasard de l'erreur de position")
-    ap.add_argument("--ramassage", nargs="?", const="config/ramassage.json", default=None,
-                    help="vraie partie de ramassage (jeu/ramassage.py) avec ces réglages")
+    ap.add_argument("--ramassage", nargs="*", metavar="CARRIERE_ZONE", default=None,
+                    help="vraie partie de ramassage (jeu/ramassage.py) : paires carrière zone, ou rien (plan "
+                         "de config/ramassage.json)")
+    ap.add_argument("--config-ramassage", default="config/ramassage.json")
     args = ap.parse_args()
     ramassage = None
-    if args.ramassage:
+    if args.ramassage is not None:
         from jeu import ramassage as R
-        chemin = args.ramassage if os.path.exists(args.ramassage) else \
-            os.path.join(os.path.dirname(__file__), "..", args.ramassage)
-        ramassage = R.charger(chemin)
+        chemin = args.config_ramassage if os.path.exists(args.config_ramassage) else \
+            os.path.join(os.path.dirname(__file__), "..", args.config_ramassage)
+        try:
+            ramassage = R.charger(chemin, plan=R.lire_paires(args.ramassage))
+        except ValueError as e:
+            raise SystemExit(f"Ramassage impossible : {e}")
         for ligne in R.resume(ramassage):
             print(ligne)
     partie, cond, contacts = jouer(args.couleur, args.adversaire, vitesse=args.vitesse,
