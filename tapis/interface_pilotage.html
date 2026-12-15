@@ -69,6 +69,7 @@
       <div id="statut">…</div>
       <div class="ligne"><span>Position estimée</span><span id="pose">–</span></div>
       <div class="ligne"><span>Cible</span><span id="cible">–</span></div>
+      <div class="ligne" id="ligne-came" style="display:none"><span>Came</span><span id="came">–</span></div>
       <div id="alerte" style="display:none; color:#f59e0b; font-size:14px; padding:4px 0">À ce cap, aucune caméra ne verra assez de tapis à l'arrivée : la position y sera tenue à l'estime.</div>
       <div class="ligne"><span>Dernière image caméra</span><span id="age">–</span></div>
       <div class="ligne"><span>Points reconnus</span><span id="inliers">–</span></div>
@@ -300,6 +301,13 @@ async function rafraichir() {
     document.getElementById('statut').textContent = etat.statut;
     document.getElementById('pose').textContent = etat.pose ? `${f(etat.pose.x)} ; ${f(etat.pose.y)} mm, ${f(etat.pose.cap, 1)}°` : '–';
     document.getElementById('cible').textContent = etat.cible ? `${f(etat.cible.x)} ; ${f(etat.cible.y)} mm` + (etat.cible.cap !== null ? `, ${f(etat.cible.cap, 0)}°` : '') : '–';
+    if (etat.came) {
+      const c = etat.came;
+      document.getElementById('ligne-came').style.display = 'flex';
+      document.getElementById('came').textContent = (c.pompes ? 'pompes allumées' : 'pompes éteintes')
+        + ', servo ' + (c.angle === null || c.angle === undefined ? '–' : `${f(c.angle)}°`)
+        + (c.frais === false ? ' (carte muette !)' : '');
+    }
     document.getElementById('age').textContent = etat.age_mesure_s === null ? '–' : `il y a ${f(etat.age_mesure_s * 1000)} ms`;
     // Une image par caméra, créées au premier état reçu.
     const boite = document.getElementById('cameras');

@@ -280,6 +280,51 @@ même dérive.
 | `scripts/simuler_partie.py` | partie en accéléré sans caméra, image du résultat |
 | `config/jeu.json` | dimensions du robot et de l'adversaire, marges |
 
+## Came à ventouses : première prise en autonome (15/12/2026)
+
+La came (le « retournator » de la Team Pickup : un servo qui tourne la came,
+des pompes à vide sur les ventouses) est commandée par **une petite carte à
+part** (Arduino Uno ou Nano, programme `arduino/came/came.ino`), branchée en
+USB sur le Pi à côté de l'Arduino de la base. `base_pilotee.ino` n'est pas
+touché : son interruption de pas occupe le Timer1, dont le servo a besoin
+aussi. Aucune bibliothèque Arduino à installer (l'impulsion du servo est faite
+par le Timer1 de la carte de la came, sur la broche 9).
+
+Protocole (115200 bauds, une ligne par commande) : `P 1` / `P 0` pompes,
+`A <angle>` came à cet angle (à la vitesse `M <deg/s>`), `L` lâcher (pompes
+éteintes, vanne ouverte s'il y en a une), `O` tout couper, `?` état. La carte
+répond `PRET came ...` au démarrage puis `E <pompes> <angle> <visé> <vanne>
+<millis>` 10 fois par seconde. Sans nouvelles du Pi pendant 1 s, elle éteint
+les pompes et relâche le servo (le Pi envoie un signe de vie toutes les 0,25 s).
+
+```
+# [Pi] la came seule, sur la table (la base ne bouge pas) — MAINS LOIN DE LA CAME
+python3 -m scripts.tester_came --lister      # quelle carte sur quel port ?
+python3 -m scripts.tester_came               # test guidé : servo, pompes, une pierre tenue à la main
+python3 -m scripts.tester_came --regler      # angles transport / prise / bascule -> config/came.json
+# [Pi] essai autonome : ROBOT BOUGE (bouton « Démarrer » de la page)
+python3 -m scripts.piloter --port /dev/ttyACM0 --came --essai-prise centre_bas --depart X Y CAP --vmax 150
+# [PC] la même chose sans matériel
+python -m scripts.piloter --simulation --came --essai-prise centre_bas --depart 1000 1000 0
+```
+
+`--essai-prise <carrière>` : la partie ne fait que cette prise (plan seul) :
+le robot va à la carrière, la came se met en position de prise en route, les
+pompes s'allument 15 mm avant le contact, la pile est tenue au bout de
+`temps_vide_s`, la came se range (position transport), le robot revient à son
+point de départ avec la pile et s'arrête en la gardant (Ctrl+C : pompes
+éteintes). Sans `--essai-prise`, `--came` fait aussi agir la vraie came pendant
+un match (`--jeu`) : seule la face avant existe en vrai, les autres
+emplacements restent virtuels. Les gestes sont notés dans `resume.json`
+(`gestes_came`) et l'état de la came s'affiche sur la page.
+
+| Fichier | Rôle |
+|---|---|
+| `arduino/came/came.ino` | carte de la came : servo (déplacement à vitesse réglée), pompes, vanne, chien de garde |
+| `tapis/came.py` | liaison série, came simulée, gestes (`preparer`, `aspirer`, `pris`, `lacher`, `basculer`, `fin`), réglages |
+| `config/came.json` | angles des positions, vitesse du servo, temps de prise et de lâcher |
+| `scripts/tester_came.py` | test de la came sur la table, réglage des angles |
+
 ## Calibrer un nouveau robot en une commande
 
 Robot posé au centre de la table (1500, 1000), avant vers le côté bleu, à 10 cm et 10° près, 60 cm libres devant et 50 cm libres sur sa gauche, main sur l'interrupteur des moteurs. Sur le Pi :
@@ -435,6 +480,7 @@ Correction au passage : le roulis calculé par `mesurer_tags` et `calibrer_sur_t
 | `config/roues.json`, `config/historique/` | écrits par `calibrer_robot` : facteurs des roues ; anciennes configurations |
 | `tapis/calibration.py` | position 3D de la caméra au-dessus du tapis (solvePnP), cercle, angles |
 | `scripts/carte_localisabilite.py` | calcule la carte de localisabilité pour un montage de caméra |
+| `arduino/came/came.ino`, `tapis/came.py`, `scripts/tester_came.py` | came à ventouses (voir « Came à ventouses ») |
 | `arduino/base_pilotee/base_pilotee.ino` | Arduino Uno + CNC Shield : vitesses (vx, vy, w) → 4 moteurs pas à pas, rampes, chien de garde |
 | `scripts/mesurer_tags.py` | pose de la caméra par les 4 tags ArUco du tapis (montage réel, référence) |
 | `tapis/tags.py` | positions des tags ArUco, pose 3D de la caméra par un tag, image à l'envers ou non |

@@ -9,6 +9,10 @@ Le pilote (scripts/piloter.py, ou ConducteurSimule pour les essais) doit offrir 
   vitesse_max() -> mm/s
   conduite                             un tapis.pilotage.ConduiteChemin : chemins numérotés
   pose_vraie() -> (x, y, cap)          facultatif, simulations : où les pierres sont vraiment lâchées
+  actionner(geste, emplacement)        facultatif : les vrais actionneurs (la came : tapis/came.py). Gestes :
+                                       preparer, aspirer, pris, lacher, basculer, fin, fin_essai
+  duree_geste(type, emplacement) -> s  facultatif : durée d'une prise ou d'une pose avec les vrais
+                                       actionneurs (None : la durée de la simulation, T_ACTION_S)
 
 Le robot ne s'arrête plus entre deux actions (étape 9, 02/12/2026) :
   - un chemin est donné en entier au pilote, qui arrondit les virages et
@@ -160,8 +164,11 @@ def interieur(couleur, pose):
 
 class Partie:
     def __init__(self, conducteur, couleur="jaune", config=None, duree_match=DUREE_MATCH_S, actions=None,
-                 journal=None):
+                 journal=None, plan_seul=False):
         self.cond = conducteur
+        # Essai (piloter --essai-prise) : le robot ne fait que les actions données, revient à son point de
+        # départ, puis s'arrête (sans plan seul, il continue la partie tout seul après le plan).
+        self.plan_seul = plan_seul
         self.verrou = threading.RLock()
         self.config = config or charger_config()
         self.monde = Monde(self.config, couleur)
@@ -216,6 +223,7 @@ class Partie:
         self.etat_avant_clic = None
         self.evenements = []
         self.historique = []
+        self.depart_essai = None           # essai (plan seul) : où revenir une fois le plan fait
         self.statut = "partie prête : place le robot dans la salle du trône puis « Démarrer »"
         self.garde_info = None
         self.score_final = None
@@ -226,6 +234,7 @@ class Partie:
         self.bascule = None                # quart de tour de la came prévu en roulant : dict d0, L
         self.bascule_fin = 0.0             # le quart de tour de la came finit à cet instant
         self.t_geste = None                # début du geste (pendant la fin de l'approche)
+        self.annonce_pris = None           # (emplacement, instant) : dire aux actionneurs que la pile est tenue
         self.t_pile = None                 # depuis quand l'adversaire est contre la pile à prendre
         self.ose = False                   # poser même si l'on ne peut plus rentrer ensuite
         self.t_ret = 0.0                   # temps de retour compté à la dernière décision
@@ -262,7 +271,9 @@ class Partie:
             # Le retour n'est pas dans la liste : il se décide à l'horloge.
             self.nominal = [a for a in strategie(self.monde.couleur, self.actions_modele) if a.type != "retour"]
             self.etat, self.phase, self.t0 = "en_cours", "calcul", t
-            self.note(f"début de la partie ({self.monde.couleur})", t)
+            self.depart_essai = self.cond.pose_actuelle() if self.plan_seul else None
+            self.note(f"début de la partie ({self.monde.couleur})" if not self.plan_seul else
+                      f"début de l'essai ({', '.join(a.titre or a.type for a in self.nominal)})", t)
         return True
 
     def pause(self):
@@ -459,6 +470,9 @@ class Partie:
                 self._finir(t, pose, f"fin des {self.duree_match:.0f} s")
                 return
             self._voir_adversaire(t)
+            if self.annonce_pris is not None and t >= self.annonce_pris[1]:
+                self._actionner("pris", self.annonce_pris[0])
+                self.annonce_pris = None
             if (self.perdu or self.a_revoir) and self._quitter_chemin(t, pose):
                 return
             if self.phase == "trajet" and self.cible is not None:
@@ -720,6 +734,17 @@ class Partie:
                 with self.verrou:
                     if self.etat == "en_cours" and self.mode == "clic":
                         self._fin_clic("aucun chemin possible")
+            return
+        if self.plan_seul and not self.nominal:
+            # Essai : le plan est fait. Retour au point de départ (avec ce que le robot tient), puis arrêt.
+            if self.depart_essai is not None:
+                but, self.depart_essai = tuple(self.depart_essai), None
+                if self._essayer(t, dep, m, Action("aller", titre="Essai : retour au point de départ", pose=[but])):
+                    return
+                self.note("essai : pas de chemin pour revenir au point de départ", t)
+            with self.verrou:
+                if self.etat == "en_cours" and self.phase == "calcul":
+                    self._finir(t, pose, "essai fini")
             return
         adv = m.adversaire
         D, immobile = dep["pose"], len(dep["prefixe"]) == 1
@@ -1345,7 +1370,10 @@ class Partie:
     def _choix(self, t, pose, m):
         """Actions possibles, la plus rentable d'abord : points gagnés par
         seconde, moins les points qu'elle ferait perdre (une pile posée peut
-        fermer l'accès à une autre zone). Liste de {a, gain, perte, taux}."""
+        fermer l'accès à une autre zone). Liste de {a, gain, perte, taux}.
+        Essai (plan seul) : aucune, le robot ne fait que le plan."""
+        if self.plan_seul:
+            return []
         reste, v, out = self.reste(t), 0.55 * self._vmax(), []
         murs_l, tours_l = self._zones_libres(m)
         avant = self._potentiel(m)
@@ -2045,6 +2073,7 @@ class Partie:
         puis la dernière ligne droite jusqu'à P. (Avec `verrou`.)"""
         if self.bascule is not None:
             self.bascule, self.bascule_fin = None, t + T_BASCULE_S
+            self._actionner("basculer", "avant")
         tout = []
 
         def pousser(p):
@@ -2181,7 +2210,25 @@ class Partie:
         return self._planifier(m2, R, buts, None) is not None \
             or self._planifier(m2, R, buts, None, marge=MARGE_ETROITE) is not None
 
+    def _actionner(self, geste, emplacement):
+        """Les vrais actionneurs (si le pilote en a) : la came de la face avant.
+        Une erreur de l'actionneur est notée, la partie continue."""
+        f = getattr(self.cond, "actionner", None)
+        if f is None:
+            return
+        try:
+            f(geste, emplacement)
+        except Exception as e:
+            self.note(f"actionneur ({geste}) : {e!r}")
+
+    def _duree_geste(self, a):
+        f = getattr(self.cond, "duree_geste", None)
+        d = f(a.type, a.emplacement) if f is not None else None
+        return T_ACTION_S if d is None else d
+
     def _lancer(self, a):
+        if a.type == "prendre":
+            self._actionner("preparer", a.emplacement)      # la came se met en position de prise en route
         self.a, self.statut = a, a.titre
         self.echec, self.attente_notee = None, False
         self.exclusions, self.t_garde, self.garde_info = set(), None, None
@@ -2211,6 +2258,7 @@ class Partie:
                 return
             if self.bascule is not None and self.bascule["L"] - _longueur(c.reste(pose)) >= self.bascule["d0"] - 1.0:
                 self.bascule, self.bascule_fin = None, t + T_BASCULE_S
+                self._actionner("basculer", "avant")      # la came tourne maintenant, en roulant
             e, a, approche, adv = c.etat(self.cible[0]), self.a, self._en_approche(), self.monde.adversaire
             if e == "annule":
                 if self.mode == "clic":
@@ -2263,12 +2311,15 @@ class Partie:
                     and math.hypot(pose[0] - self.cible[1][0], pose[1] - self.cible[1][1]) < GESTE_A_MM
                     and c.vitesse() < GESTE_V):
                 self.t_geste = t                         # le geste commence pendant la fin de l'approche
+                if a.type == "prendre":
+                    self._actionner("aspirer", a.emplacement)
             if e != "arrive":
                 return
             if t < self.bascule_fin:
                 return                                   # le quart de tour de la came n'est pas fini
             if a.type == "basculer":
                 self.monde.basculer(a.emplacement)
+                self._actionner("basculer", a.emplacement)
                 self.note(a.titre, t)
                 self.phase, self.t_action, self.plan = "action", t + T_BASCULE_S, {"type": "basculer"}
                 return
@@ -2278,6 +2329,7 @@ class Partie:
                 vraie, lachees = self._pose_vraie() or pose, []
                 for empl in self.plan["empls"]:
                     lachees.extend(self.monde.poser(empl, vraie))
+                    self._actionner("lacher", empl)
                 self.exclusions = set(lachees)
                 (ux, uy), d = self.plan["u"], self.plan["d"]
                 qx, qy = vers_table(pose, ux * d, uy * d)
@@ -2296,6 +2348,8 @@ class Partie:
             if a.type == "prendre" and self._pile_genee(self.monde, self.plan["ids"]):
                 # L'adversaire est venu contre la pile pendant l'approche : pas de geste tant qu'il est là ;
                 # après 1 s, autre chose.
+                if self.t_geste is not None:
+                    self._actionner("lacher", a.emplacement)   # pompes allumées pour rien
                 self.statut, self.t_geste = f"{a.titre} : l'adversaire est contre cette pile", None
                 if self.t_pile is None:
                     self.t_pile = t
@@ -2310,8 +2364,11 @@ class Partie:
             if a.type in ("prendre", "poser"):
                 self.t_pile = None
                 self.phase = "action"
-                self.t_action = max(t + T_CONTACT_S, (t if self.t_geste is None else self.t_geste) + T_ACTION_S)
+                self.t_action = max(t + T_CONTACT_S, (t if self.t_geste is None else self.t_geste) + self._duree_geste(a))
                 if a.type == "prendre":
+                    if self.t_geste is None:
+                        self._actionner("aspirer", a.emplacement)
+                    self.annonce_pris = (a.emplacement, self.t_action)   # la came se range à la fin du geste
                     self.monde.prendre(a.emplacement, self.plan["ids"], pose)
                     # Pierre du haut prise par la face linteau : elle est encore au-dessus du reste de la
                     # pile pendant le recul.
@@ -2322,6 +2379,7 @@ class Partie:
                             p.rel = (p.rel[0] - SORTIE_LINTEAU_MM, p.rel[1], p.rel[2])
                         self.monde.change()
                     self.exclusions = set(self.monde.poser(a.emplacement, self._pose_vraie() or pose, self.plan["ids"]))
+                    self._actionner("lacher", a.emplacement)
                 if self.plan["Q"] != self.plan["P"]:
                     # Recul dans l'axe du robot, d'où il est vraiment arrivé (pas vers le point prévu).
                     R = self.plan.get("R") or self.plan["Q"]
@@ -2365,6 +2423,7 @@ class Partie:
 
     def _finir(self, t, pose, raison):
         self.cond.arreter_match()
+        self._actionner("fin_essai" if self.plan_seul else "fin", None)
         self.etat, self.phase, self.cible = "finie", None, None
         self.t_fin = t
         self.score_final = self.monde.score(pose)

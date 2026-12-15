@@ -1,0 +1,13 @@
+{
+  "_commentaire": "Came à ventouses (tapis/came.py, arduino/came/came.ino). Angles du servo en degrés (0 à 180) : à régler sur le robot avec « python3 -m scripts.tester_came --regler », qui les écrit ici. Une clé absente reprend la valeur par défaut de tapis/came.py.",
+  "angles_deg": {
+    "_source": "Valeurs d'attente (15/12/2026), pas encore réglées sur la vraie came.",
+    "transport": 90.0,
+    "prise": 90.0,
+    "bascule": 0.0
+  },
+  "vitesse_servo_deg_s": 120.0,
+  "temps_vide_s": 0.6,
+  "temps_lacher_s": 0.4,
+  "temps_bascule_s": 1.0
+}

@@ -1,0 +1,366 @@
+"""
+La came à ventouses (le « retournator » de la Team Pickup) : un servo qui
+tourne la came, des pompes à vide qui font tenir les pierres sur les
+ventouses.
+
+Elle est commandée par une petite carte à part (arduino/came/came.ino, Arduino
+Uno ou Nano), branchée en USB sur le Pi à côté de l'Arduino de la base. La base
+n'est pas touchée.
+
+Trois couches :
+  - LiaisonCame : la liaison série avec la carte (une commande par ligne, voir
+    came.ino), plus un signe de vie toutes les 0,25 s (sans lui, la carte coupe
+    tout au bout de 1 s) ;
+  - CameSimulee : la même chose sans matériel (simulation, essais sur le PC) ;
+  - Came : ce que la partie demande, en mots (« aspirer », « lacher »,
+    « basculer »...), traduit en angles et en pompes d'après config/came.json.
+
+Les angles du servo pour chaque position (transport, prise, bascule) se
+règlent sans mesurer : scripts/tester_came.py --regler fait tourner la came
+degré par degré, et enregistre l'angle quand la position est bonne à l'œil.
+"""
+
+import copy
+import glob
+import json
+import os
+import threading
+import time
+from collections import deque
+
+CHEMIN_CONFIG = os.path.join(os.path.dirname(__file__), "..", "config", "came.json")
+POSITIONS = ("transport", "prise", "bascule")
+
+REGLAGES_DEFAUT = {
+    # Angles du servo (degrés, 0 à 180) : valeurs d'attente, à régler avec scripts/tester_came.py --regler.
+    "angles_deg": {"transport": 90.0, "prise": 90.0, "bascule": 0.0},
+    "vitesse_servo_deg_s": 120.0,      # le servo tourne au plus à cette vitesse (0 : d'un coup)
+    "temps_vide_s": 0.6,               # pompes allumées au contact : la pile est tenue au bout de ce temps
+    "temps_lacher_s": 0.4,             # pompes éteintes : la pile est lâchée au bout de ce temps
+    "temps_bascule_s": 1.0,            # quart de tour de la came
+}
+
+
+# ----------------------------------------------------------- réglages
+def charger_reglages(chemin=CHEMIN_CONFIG):
+    """config/came.json par-dessus les valeurs par défaut (clé absente = défaut)."""
+    r = copy.deepcopy(REGLAGES_DEFAUT)
+    if chemin and os.path.exists(chemin):
+        with open(chemin, encoding="utf-8") as f:
+            lu = json.load(f)
+        for cle, val in lu.items():
+            if cle.startswith("_"):
+                continue
+            if isinstance(val, dict) and isinstance(r.get(cle), dict):
+                r[cle].update({k: v for k, v in val.items() if not k.startswith("_")})
+            else:
+                r[cle] = val
+    return r
+
+
+def enregistrer_angle(position, angle, chemin=CHEMIN_CONFIG):
+    """Écrit l'angle d'une position dans config/came.json (le reste du fichier,
+    commentaires compris, est gardé)."""
+    if position not in POSITIONS:
+        raise ValueError(f"position inconnue : {position} (attendu : {', '.join(POSITIONS)})")
+    lu = {}
+    if os.path.exists(chemin):
+        with open(chemin, encoding="utf-8") as f:
+            lu = json.load(f)
+    angles = lu.setdefault("angles_deg", {})
+    angles[position] = round(float(angle), 1)
+    angles["_source"] = (f"Réglés sur la came avec scripts/tester_came.py --regler (dernier : {position}, "
+                         f"le {time.strftime('%d/%m/%Y à %Hh%M')}).")
+    with open(chemin, "w", encoding="utf-8") as f:
+        json.dump(lu, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
+# ------------------------------------------------------ liaison série
+def lire_etat(ligne):
+    """« E <pompes> <angle> <angle visé> <vanne> <millis> » -> dict, ou None.
+    angle : None tant que le servo n'a reçu aucune commande (-1 sur la ligne)."""
+    mots = ligne.split()
+    if len(mots) != 6 or mots[0] != "E":
+        return None
+    try:
+        p, a, v, va, ms = int(mots[1]), float(mots[2]), float(mots[3]), int(mots[4]), int(mots[5])
+    except ValueError:
+        return None
+    return {"pompes": p == 1, "angle": None if a < 0 else a, "vise": v, "vanne": va == 1, "millis": ms}
+
+
+class LiaisonCame:
+    """Liaison USB série avec arduino/came/came.ino.
+
+    `serie` : objet déjà ouvert qui a write/readline (essais sans matériel) ;
+    sinon le port est ouvert ici (python3-serial)."""
+
+    nom = "carte de la came"
+
+    def __init__(self, port=None, debit=115200, serie=None, signe_de_vie_s=0.25, attente_pret_s=4.0):
+        if serie is None:
+            import serial                # importé ici : la simulation n'en a pas besoin
+            serie = serial.Serial(port, debit, timeout=0.1)
+        self.port = port
+        self.serie = serie
+        self.verrou = threading.Lock()
+        self.messages = deque(maxlen=50)
+        self._etat, self.t_etat = None, None
+        self.pret = threading.Event()
+        self.en_marche = True
+        self.signe_de_vie_s = signe_de_vie_s
+        threading.Thread(target=self._lire, daemon=True).start()
+        # L'ouverture du port redémarre l'Uno : on attend son message de démarrage.
+        if attente_pret_s and not self.pret.wait(timeout=attente_pret_s):
+            self.messages.append("pas de message « PRET came » (programme came.ino téléversé ? bon port ?)")
+        threading.Thread(target=self._vivre, daemon=True).start()
+
+    def _lire(self):
+        while self.en_marche:
+            try:
+                ligne = self.serie.readline()
+            except Exception as e:      # câble débranché
+                self.messages.append(f"liaison perdue : {e}")
+                return
+            ligne = (ligne.decode(errors="ignore") if isinstance(ligne, bytes) else ligne).strip()
+            if not ligne:
+                continue
+            e = lire_etat(ligne)
+            if e is not None:
+                with self.verrou:
+                    self._etat, self.t_etat = e, time.monotonic()
+                continue
+            if ligne.startswith("PRET"):
+                if ligne.split()[1:2] == ["came"]:
+                    self.pret.set()
+                else:
+                    self.messages.append(f"ce port n'est pas la carte de la came : « {ligne} »")
+            self.messages.append(ligne)
+
+    def _vivre(self):
+        while self.en_marche:
+            self._ecrire("?")
+            time.sleep(self.signe_de_vie_s)
+
+    def _ecrire(self, texte):
+        try:
+            with self.verrou:
+                self.serie.write((texte + "\n").encode())
+        except Exception as e:
+            self.messages.append(f"écriture impossible : {e}")
+
+    def pompes(self, oui):
+        self._ecrire("P 1" if oui else "P 0")
+
+    def angle(self, a):
+        self._ecrire(f"A {float(a):.1f}")
+
+    def vitesse(self, deg_s):
+        self._ecrire(f"M {float(deg_s):.0f}")
+
+    def lacher(self):
+        self._ecrire("L")
+
+    def couper(self):
+        self._ecrire("O")
+
+    def etat(self):
+        """Dernier état reçu : pompes, angle (None : servo pas encore commandé),
+        vise, vanne, frais (reçu il y a moins de 0,5 s)."""
+        with self.verrou:
+            e = dict(self._etat) if self._etat else {"pompes": False, "angle": None, "vise": None, "vanne": False}
+            e["frais"] = self.t_etat is not None and time.monotonic() - self.t_etat < 0.5
+        return e
+
+    def fermer(self):
+        self.couper()
+        self.en_marche = False
+        time.sleep(0.05)
+        try:
+            self.serie.close()
+        except Exception:
+            pass
+
+
+class CameSimulee:
+    """La carte de la came sans matériel : mêmes commandes, le servo tourne à
+    la vitesse réglée (horloge : time.monotonic, ou une autre pour les essais)."""
+
+    nom = "came simulée"
+
+    def __init__(self, horloge=time.monotonic):
+        self.horloge = horloge
+        self.messages = deque(["PRET came (simulée)"], maxlen=50)
+        self.pret = threading.Event()
+        self.pret.set()
+        self._pompes, self._vanne = False, False
+        self._angle, self._vise, self._t = None, None, horloge()
+        self._vitesse = 120.0
+        self.commandes = []              # (instant, commande), pour les essais
+
+    def _avancer(self):
+        t = self.horloge()
+        dt, self._t = max(0.0, t - self._t), t
+        if self._angle is not None and self._vise is not None and self._angle != self._vise:
+            pas = 1e9 if self._vitesse <= 0 else self._vitesse * dt
+            d = self._vise - self._angle
+            self._angle = self._vise if abs(d) <= pas else self._angle + (pas if d > 0 else -pas)
+
+    def _noter(self, c):
+        self._avancer()
+        self.commandes.append((self.horloge(), c))
+
+    def pompes(self, oui):
+        self._noter("P 1" if oui else "P 0")
+        self._pompes = bool(oui)
+        if oui:
+            self._vanne = False
+
+    def angle(self, a):
+        self._noter(f"A {float(a):.1f}")
+        a = min(180.0, max(0.0, float(a)))
+        self._vise = a
+        if self._angle is None:
+            self._angle = a
+
+    def vitesse(self, deg_s):
+        self._noter(f"M {float(deg_s):.0f}")
+        self._vitesse = max(0.0, float(deg_s))
+
+    def lacher(self):
+        self._noter("L")
+        self._pompes = False
+
+    def couper(self):
+        self._noter("O")
+        self._pompes, self._vanne, self._angle = False, False, None
+
+    def etat(self):
+        self._avancer()
+        return {"pompes": self._pompes, "angle": None if self._angle is None else round(self._angle, 1),
+                "vise": self._vise, "vanne": self._vanne, "frais": True}
+
+    def fermer(self):
+        self.couper()
+
+
+# ----------------------------------------------- trouver la carte de la came
+def ports_serie():
+    """Ports série où une carte Arduino peut être branchée."""
+    ports = sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*"))
+    if not ports:                        # Windows (essais sur le PC)
+        try:
+            from serial.tools import list_ports
+            ports = sorted(p.device for p in list_ports.comports())
+        except ImportError:
+            pass
+    return ports
+
+
+def identifier(port, attente_s=4.0, debit=115200):
+    """Ce que la carte branchée sur ce port annonce au démarrage : « came »,
+    « base_pilotee », autre chose, ou None (rien reçu). Ouvrir le port
+    redémarre la carte."""
+    import serial
+    try:
+        s = serial.Serial(port, debit, timeout=0.2)
+    except Exception:
+        return None
+    try:
+        fin = time.monotonic() + attente_s
+        while time.monotonic() < fin:
+            ligne = s.readline().decode(errors="ignore").strip()
+            if ligne.startswith("PRET"):
+                mots = ligne.split()
+                return mots[1] if len(mots) > 1 else "?"
+        return None
+    finally:
+        s.close()
+
+
+def trouver_port_came(exclure=()):
+    """Le port de la carte de la came (celle qui répond « PRET came »), ou
+    None. Les ports de `exclure` (celui de la base, déjà ouvert) ne sont pas
+    touchés."""
+    for port in ports_serie():
+        if port in exclure:
+            continue
+        if identifier(port) == "came":
+            return port
+    return None
+
+
+def ouvrir(port="auto", simulation=False, exclure=()):
+    """La liaison avec la came : simulée, sur le port donné, ou trouvée toute
+    seule (« auto ») parmi les ports série qui ne sont pas dans `exclure`."""
+    if simulation or port == "simulation":
+        return CameSimulee()
+    if port in (None, "", "auto"):
+        port = trouver_port_came(exclure)
+        if port is None:
+            raise RuntimeError("carte de la came introuvable : aucun port série ne répond « PRET came ». "
+                               "Câble USB branché sur le Pi ? Programme arduino/came/came.ino téléversé ?")
+    return LiaisonCame(port)
+
+
+# ------------------------------------------------------------ la came
+class Came:
+    """Ce que la partie (jeu/partie.py, par Pilote.actionner) demande à la
+    came, traduit en commandes pour la carte.
+
+    Gestes :
+      preparer   avant d'aller prendre une pile : came en position de prise
+      aspirer    fin de l'approche d'une prise : pompes allumées, came en prise
+      pris       la pile est tenue : came en position de transport
+      lacher     pose (ou pose par terre) : pompes éteintes, vanne ouverte
+      basculer   quart de tour : came en position de bascule
+      fin        fin du match (100 s) : tout coupé
+      fin_essai  fin d'un essai (--essai-prise) : la came garde la pile
+      couper     tout coupé
+    """
+
+    GESTES = ("preparer", "aspirer", "pris", "lacher", "basculer", "fin", "fin_essai", "couper")
+
+    def __init__(self, liaison, reglages=None, journal=None):
+        self.liaison = liaison
+        self.reglages = reglages or charger_reglages()
+        self.journal = journal or (lambda texte: print(texte, flush=True))
+        self.dernier = None              # (geste, instant)
+        self.liaison.vitesse(self.reglages["vitesse_servo_deg_s"])
+
+    def angle_de(self, position):
+        return float(self.reglages["angles_deg"][position])
+
+    def aller(self, position):
+        self.liaison.angle(self.angle_de(position))
+
+    def geste(self, nom):
+        if nom not in self.GESTES:
+            raise ValueError(f"geste inconnu pour la came : {nom}")
+        self.dernier = (nom, time.monotonic())
+        if nom in ("preparer", "aspirer"):
+            self.aller("prise")
+            if nom == "aspirer":
+                self.liaison.pompes(True)
+        elif nom == "pris":
+            self.aller("transport")
+        elif nom == "lacher":
+            self.liaison.lacher()
+        elif nom == "basculer":
+            self.aller("bascule")
+        elif nom in ("fin", "couper"):
+            self.liaison.couper()
+
+    def duree(self, type_action):
+        """Temps du geste (s) pour la partie : prendre, poser, basculer."""
+        return {"prendre": self.reglages["temps_vide_s"], "poser": self.reglages["temps_lacher_s"],
+                "basculer": self.reglages["temps_bascule_s"]}.get(type_action)
+
+    def etat(self):
+        e = self.liaison.etat()
+        e["liaison"] = getattr(self.liaison, "nom", "?")
+        return e
+
+    def fermer(self):
+        self.liaison.fermer()

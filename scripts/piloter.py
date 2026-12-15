@@ -104,6 +104,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import cv2
 import numpy as np
 
+from jeu.table2027 import CARRIERES
 from tapis import parametres as P
 from tapis.affichage import carte_couleur, points_inliers_camera
 from tapis.carte import charger_carte_grille, charger_gris
@@ -284,6 +285,11 @@ class Pilote:
             self.robot = LiaisonArduino(args.port)
             for m in list(self.robot.messages):
                 print("Arduino :", m)
+            if any(m.startswith("PRET came") for m in self.robot.messages):
+                # Deux cartes Arduino branchées : après un redémarrage du Pi, leurs ports peuvent s'échanger.
+                raise SystemExit(f"{args.port} est la carte de la CAME, pas celle de la base. Relance avec le port "
+                                 "de la base (python3 -m scripts.tester_came --lister montre qui est où), "
+                                 "par exemple --port /dev/ttyACM1.")
             for v in self.voies:
                 commande = (shlex.split(args.commande) if args.commande else
                             commande_rpicam(largeur, hauteur, 30, args.mise_au_point, args.exposition_us,
@@ -291,6 +297,18 @@ class Pilote:
                 v.flux = Flux(commande, largeur, hauteur)
                 v.flux.start()
         self.simulation = args.simulation
+        # Came à ventouses (--came) : carte à part (arduino/came/came.ino), ou simulée avec --simulation.
+        self.came, self.gestes = None, []
+        if getattr(args, "came", None):
+            from tapis.came import Came, charger_reglages, ouvrir
+            liaison = ouvrir(args.came, simulation=args.simulation, exclure=(args.port,))
+            for m in list(liaison.messages):
+                print("Came :", m, flush=True)
+            self.came = Came(liaison, charger_reglages())
+            a = self.came.reglages["angles_deg"]
+            print(f"Came : {liaison.nom}{'' if args.simulation else ' sur ' + str(liaison.port)} ; angles "
+                  f"transport {a['transport']}°, prise {a['prise']}°, bascule {a['bascule']}° (config/came.json)",
+                  flush=True)
         # Corrections des roues mesurées par scripts/calibrer_robot.py (tapis/roues.py).
         fd, fr, fc, message = charger_roues(None if args.roues == "aucun" else args.roues)
         print(message if args.roues != "aucun" else "Roues : aucune correction (--roues aucun).", flush=True)
@@ -695,6 +713,21 @@ class Pilote:
     def arreter_match(self):
         self._arreter("partie : arrêt")
 
+    def actionner(self, geste, emplacement):
+        """La partie demande un geste (jeu/partie.py) : seule la came (face avant) existe en vrai ; les
+        autres emplacements (côtés, linteau) restent virtuels."""
+        if self.came is None or emplacement not in ("avant", None):
+            return
+        self.came.geste(geste)
+        t = time.monotonic() - getattr(self, "t_debut", time.monotonic())
+        self.gestes.append([round(t, 2), geste])
+        print(f"Came : {geste}", flush=True)
+
+    def duree_geste(self, type_action, emplacement):
+        if self.came is None or emplacement != "avant":
+            return None
+        return self.came.duree(type_action)
+
     def avant_match(self):
         """Juste avant de démarrer un match : si un match a déjà commencé dans ce dossier, celui-ci
         est terminé (resume.json, comme par un Ctrl+C) et la suite va dans un dossier neuf, pour
@@ -813,6 +846,8 @@ class Pilote:
             e["ecart_vraie_mm"] = None if pose is None else math.hypot(v[0] - pose[0], v[1] - pose[1])
         if self.partie is not None:
             e["jeu"] = self.partie.instantane(t)
+        if self.came is not None:
+            e["came"] = self.came.etat()
         return e
 
 
@@ -938,6 +973,8 @@ def resumer(pilote, journal_cameras=None):
         if ecarts:
             r["ecart_cameras_mm_median"] = round(float(np.median(ecarts)), 1)
     r["corrections_roues"] = getattr(pilote, "corrections_roues", None)
+    if getattr(pilote, "came", None) is not None:
+        r["gestes_came"] = pilote.gestes          # [instant depuis le lancement (s), geste]
     if pilote.args.simulation:
         r["decalage_sim_s"] = round(getattr(pilote, "decalage_sim", 0.0), 2)   # voir POSE_ATTENDUE_PI_S
     return r
@@ -1116,7 +1153,15 @@ def main():
     ap.add_argument("--config-jeu", default=None, help="partie simulée : fichier de config (défaut config/jeu.json)")
     ap.add_argument("--demarrer-partie", action="store_true",
                     help="partie simulée : démarrer dès que le robot est localisé, quitter à la fin (essais)")
+    ap.add_argument("--came", nargs="?", const="auto", default=None,
+                    help="came à ventouses : carte arduino/came/came.ino, port trouvé tout seul (--came) ou donné "
+                         "(--came /dev/ttyUSB0) ; simulée avec --simulation")
+    ap.add_argument("--essai-prise", choices=sorted(CARRIERES), default=None,
+                    help="essai : le robot va prendre cette carrière avec la came, revient à son point de "
+                         "départ, et s'arrête (bouton « Démarrer » de la page). Couleur : --jeu (jaune par défaut)")
     args = ap.parse_args()
+    if args.essai_prise and not args.jeu:
+        args.jeu = "jaune"
     if args.taille is None:
         args.taille = "640x360" if args.simulation else "1152x648"
     verifier_port_libre(args.port_web)
@@ -1159,7 +1204,13 @@ def main():
         from jeu.monde import CHEMIN_CONFIG, charger_config
         from jeu.partie import Partie
         cfg = charger_config(args.config_jeu or CHEMIN_CONFIG)
-        pilote.partie = Partie(pilote, args.jeu, cfg, duree_match=args.duree_match)
+        if args.essai_prise:
+            from jeu.strategie import Action
+            titre = f"Essai : la came prend la carrière {args.essai_prise}"
+            pilote.partie = Partie(pilote, args.jeu, cfg, duree_match=0, plan_seul=True,
+                                   actions=[Action("prendre", "avant", args.essai_prise, titre=titre)])
+        else:
+            pilote.partie = Partie(pilote, args.jeu, cfg, duree_match=args.duree_match)
         # La partie calcule ses chemins en Python pendant que la boucle de commande tourne. Python passe
         # la main d'un fil à l'autre toutes les 5 ms ; 1 ms ici, pour que les consignes partent à l'heure.
         sys.setswitchinterval(0.001)
@@ -1167,6 +1218,10 @@ def main():
         r = cfg["robot"]
         print(f"Partie simulée ({args.jeu}) : robot {r['long_mm']:.0f} x {r['larg_mm']:.0f} mm, "
               f"30 pierres virtuelles ; bouton « Démarrer » sur la page.", flush=True)
+        if args.essai_prise:
+            print(f"ESSAI DE PRISE : « Démarrer » -> le robot va prendre la carrière {args.essai_prise} avec la "
+                  f"came{'' if pilote.came else ' (pas de came branchée : --came)'}, revient à son point de "
+                  f"départ et s'arrête.", flush=True)
     serveur(pilote, args.port_web)
     fil_localisation = threading.Thread(target=pilote.boucle_localisation, daemon=True)
     fil_localisation.start()
@@ -1182,6 +1237,8 @@ def main():
     finally:
         pilote.en_marche = False
         pilote.robot.arreter()
+        if pilote.came is not None:
+            pilote.came.fermer()                 # pompes éteintes, servo relâché
         for v in pilote.voies:
             if v.flux is not None:
                 v.flux.arreter()
