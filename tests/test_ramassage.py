@@ -75,6 +75,8 @@ def test_plan_donne_dans_la_commande():
     assert [(a.type, a.cible) for a in R.actions(r)] == [("prendre", "centre_haut"), ("poser", "P")]
     with pytest.raises(ValueError, match="pas une zone de mur"):
         R.charger(None, plan=[["centre_haut", "T4"]])
+    r = R.charger(None, face_mm=172, decalage_mm=-15)
+    assert (r["came"]["face_ventouses_mm"], r["came"]["decalage_mm"]) == (172.0, -15.0)
 
 
 def test_came_placee_la_ou_elle_est():

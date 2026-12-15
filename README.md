@@ -361,6 +361,53 @@ grille flotte quand le Nano n'est pas alimenté : brancher l'USB du Nano avant
 d'allumer le 12 V, et couper le 12 V avant de le débrancher. Les protections
 sont à remettre sur le PCB.
 
+## Vraie partie de ramassage : de vraies pierres dans nos murs (15/12/2026)
+
+Une **option** de `scripts/piloter.py`, à la place d'un match (le match normal
+ne change pas) : `--ramassage` fait prendre au vrai robot de vraies piles de
+pierres avec la came, et les poser dans les zones de mur de notre château, dans
+l'ordre donné, puis il rentre dans la salle du trône. Les 100 s du match
+comptent : s'il n'a plus le temps, il rentre avec les murs déjà faits.
+
+On choisit les pierres et les zones dans la commande, par paires
+« carrière zone » (noms du jaune ; pour le bleu, les carrières sont retournées
+par symétrie et les zones sont celles du château bleu) :
+
+```
+# [Pi] ROBOT BOUGE (bouton « Démarrer » de la page), main sur le BAU
+python3 -m scripts.piloter --jeu jaune --depart 250 1000 0 --came --ramassage bord_bas_750 B1 --vmax 250 --accel 400
+python3 -m scripts.piloter --jeu jaune --depart 250 1000 0 --came --ramassage --vmax 250 --accel 400    # le plan de config/ramassage.json
+# [PC] la même chose sans matériel, ou en accéléré
+python -m scripts.piloter --simulation --jeu jaune --depart 250 1000 0 --came --ramassage bord_bas_750 B1 --vmax 250
+python -m scripts.simuler_partie --ramassage bord_bas_750 B1 bord_haut_750 B2 --vitesse 250
+```
+
+Carrières : `bord_bas_750`, `bord_bas_1250`, `bord_bas_1750`, `bord_bas_2250`,
+`bord_haut_750` … `bord_haut_2250`, `centre_bas`, `centre_haut`. Zones de mur :
+`B1`, `B2` (murs du fond), `D1`, `D2` (en diagonale), `P` (porte). La pile
+entière (3 pierres couchées) posée dans une zone de mur fait un mur : 8 points.
+Plan par défaut : B1, B2, D1, D2 avec les 4 carrières du bord les plus proches,
+42 points avec le retour, 55 s en simulation à 250 mm/s.
+
+Ce que fait le robot, pour chaque pile : la came va en position de prise
+(225°, ventouses verticales) en route ; le robot arrive en crabe, flanc de la
+came contre la pile ; les pompes s'allument 15 mm avant le contact ; la pile
+tenue, il la porte jusqu'à la zone, s'arrête, les pompes s'éteignent, et il
+s'écarte. C'est le moteur de partie (`jeu/partie.py`) en « plan seul » : il
+évite les 30 pierres de la table (à leurs places du règlement) et l'adversaire
+virtuel, et ne fait aucune autre action.
+
+Réglages (`config/ramassage.json`) : où est la came (`cote` : gauche, droite
+ou avant ; flanc gauche pour les essais), `face_ventouses_mm` (du centre du
+robot au bout des ventouses, came en prise), `decalage_mm` (milieu des
+ventouses devant ou derrière le centre), `enfoncement_mm` (les ventouses
+s'écrasent de ça contre la pile), l'encombrement du robot et le plan par
+défaut. `--face-ventouses MM` et `--decalage-came MM` les remplacent depuis la
+commande. Une came qui soulève la pile en transport : mettre l'angle où elle
+redescend avant de lâcher dans `config/came.json` (`angles_deg.pose`). Après
+la première installation, `config/ramassage.json` n'est plus remplacé sur le
+Pi : le modifier aussi là-bas.
+
 ## Calibrer un nouveau robot en une commande
 
 Robot posé au centre de la table (1500, 1000), avant vers le côté bleu, à 10 cm et 10° près, 60 cm libres devant et 50 cm libres sur sa gauche, main sur l'interrupteur des moteurs. Sur le Pi :

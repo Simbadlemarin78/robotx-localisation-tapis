@@ -86,9 +86,9 @@ def lire_paires(mots):
     return [[mots[i].lower(), mots[i + 1].upper()] for i in range(0, len(mots), 2)]
 
 
-def charger(chemin=CHEMIN_RAMASSAGE, plan=None):
-    """config/ramassage.json par-dessus les valeurs par défaut (clé absente = défaut). `plan` : celui de la
-    commande, à la place de celui du fichier."""
+def charger(chemin=CHEMIN_RAMASSAGE, plan=None, face_mm=None, decalage_mm=None):
+    """config/ramassage.json par-dessus les valeurs par défaut (clé absente = défaut). `plan`, `face_mm`,
+    `decalage_mm` : ceux de la commande, à la place de ceux du fichier."""
     r = copy.deepcopy(RAMASSAGE_DEFAUT)
     if chemin and os.path.exists(chemin):
         with open(chemin, encoding="utf-8") as f:
@@ -102,6 +102,10 @@ def charger(chemin=CHEMIN_RAMASSAGE, plan=None):
                 r[cle] = val
     if plan is not None:
         r["plan"] = plan
+    if face_mm is not None:
+        r["came"]["face_ventouses_mm"] = float(face_mm)
+    if decalage_mm is not None:
+        r["came"]["decalage_mm"] = float(decalage_mm)
     verifier(r)
     return r
 

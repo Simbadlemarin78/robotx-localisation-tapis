@@ -1170,6 +1170,12 @@ def main():
                          "config/ramassage.json. Avec --came. Couleur : --jeu (jaune par défaut)")
     ap.add_argument("--config-ramassage", default="config/ramassage.json",
                     help="--ramassage : fichier des réglages (came, encombrement du robot, plan par défaut)")
+    ap.add_argument("--face-ventouses", type=float, default=None, metavar="MM",
+                    help="--ramassage : distance du centre du robot au bout des ventouses (came en prise), à la "
+                         "place de celle de config/ramassage.json")
+    ap.add_argument("--decalage-came", type=float, default=None, metavar="MM",
+                    help="--ramassage : milieu des ventouses devant (+) ou derrière (-) le centre du robot, à la "
+                         "place de celui de config/ramassage.json")
     args = ap.parse_args()
     if (args.essai_prise or args.ramassage is not None) and not args.jeu:
         args.jeu = "jaune"
@@ -1182,7 +1188,8 @@ def main():
         if not os.path.isabs(chemin) and not os.path.exists(chemin):
             chemin = os.path.join(os.path.dirname(__file__), "..", chemin)
         try:
-            reglages_ramassage = ramassage.charger(chemin, plan=ramassage.lire_paires(args.ramassage))
+            reglages_ramassage = ramassage.charger(chemin, plan=ramassage.lire_paires(args.ramassage),
+                                                   face_mm=args.face_ventouses, decalage_mm=args.decalage_came)
         except (ValueError, OSError) as e:
             raise SystemExit(f"Ramassage impossible : {e}")
         args.nom = args.nom or "ramassage"
