@@ -48,6 +48,9 @@ REGLAGES_DEFAUT = {
     "temps_vide_s": 0.6,               # pompes allumées au contact : la pile est tenue au bout de ce temps
     "temps_lacher_s": 0.4,             # pompes éteintes : la pile est lâchée au bout de ce temps
     "temps_bascule_s": 1.0,            # quart de tour de la came
+    # Commande au clavier (scripts/tester_came.py --clavier) : une touche = un angle ; au_demarrage = la touche
+    # dont l'angle est pris au lancement. Les touches a et q sont réservées aux pompes.
+    "touches": {},
 }
 
 

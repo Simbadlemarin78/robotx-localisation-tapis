@@ -3,10 +3,16 @@
   "_course_servo_deg": "Vrais degrés que fait le servo entre l'impulsion la plus courte (500 µs) et la plus longue (2500 µs). DS3240MG de Jean : version 270° (15/12/2026 : 70 tapés avec une course réglée à 180 ont fait environ 95 à 105° à l'œil). Si un angle tapé ne donne pas le bon angle réel, corriger ici : course = course actuelle × angle vu / angle tapé.",
   "course_servo_deg": 270.0,
   "angles_deg": {
-    "_source": "Valeurs d'attente (15/12/2026), pas encore réglées sur la vraie came : 135 = milieu de la course.",
-    "transport": 135.0,
-    "prise": 135.0,
-    "bascule": 0.0
+    "_source": "Les deux bonnes positions trouvées par Jean sur la vraie came le 15/12/2026 : 225 et 140 (la Team Pickup avait 235,6 et 145,1). Laquelle sert à prendre la pile et laquelle est la bascule : SUPPOSÉ par Claude (225 = prise et transport, 140 = bascule), à confirmer par Jean.",
+    "transport": 225.0,
+    "prise": 225.0,
+    "bascule": 140.0
+  },
+  "touches": {
+    "_commentaire": "Commande au clavier (python -m scripts.tester_came --clavier) : une touche = un angle de la came, sans Entrée. au_demarrage : la touche dont l'angle est pris au lancement. a allume les pompes, q les éteint, Ctrl+S arrête. Demandé par Jean le 15/12/2026.",
+    "z": 225.0,
+    "s": 140.0,
+    "au_demarrage": "z"
   },
   "vitesse_servo_deg_s": 120.0,
   "temps_vide_s": 0.6,

@@ -312,6 +312,7 @@ nouvelle course = course actuelle × angle vu / angle tapé.
 python3 -m scripts.tester_came --lister      # quelle carte sur quel port ?
 python3 -m scripts.tester_came               # test guidé : servo, pompes, une pierre tenue à la main
 python3 -m scripts.tester_came --regler      # angles transport / prise / bascule -> config/came.json
+python3 -m scripts.tester_came --clavier     # une touche = une action : z 225°, s 140°, a pompes, q sans pompes, Ctrl+S arrêter
 # [Pi] essai autonome : ROBOT BOUGE (bouton « Démarrer » de la page)
 python3 -m scripts.piloter --port /dev/ttyACM0 --came --essai-prise centre_bas --depart X Y CAP --vmax 150
 # [PC] la même chose sans matériel
@@ -332,7 +333,7 @@ emplacements restent virtuels. Les gestes sont notés dans `resume.json`
 |---|---|
 | `arduino/came/came.ino` | carte de la came : servo (déplacement à vitesse réglée), pompes, vanne, chien de garde |
 | `tapis/came.py` | liaison série, came simulée, gestes (`preparer`, `aspirer`, `pris`, `lacher`, `basculer`, `fin`), réglages |
-| `config/came.json` | course du servo (180 ou 270°), angles des positions, vitesse du servo, temps de prise et de lâcher |
+| `config/came.json` | course du servo (180 ou 270°), angles des positions, touches du mode clavier, vitesse du servo, temps de prise et de lâcher |
 | `scripts/tester_came.py` | test de la came sur la table, réglage des angles |
 | `arduino/came/cablage_came.png` (`.svg`) | schéma de câblage des premiers essais : 3 pompes, sans protections |
 | `arduino/came/cablage_came_complet.png` (`.svg`) | schéma complet pour le PCB : fusible, diode, résistances de grille |

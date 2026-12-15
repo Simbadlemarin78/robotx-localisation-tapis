@@ -144,6 +144,19 @@ def test_regler_les_angles(tmp_path):
     assert [c for _, c in liaison.commandes][0] == "A 135.0"
 
 
+def test_commande_au_clavier():
+    """--clavier : z et s déplacent la came, a allume les pompes, q les éteint sans arrêter,
+    Ctrl+S arrête ; au lancement la came va à l'angle de la touche de départ."""
+    r = C.charger_reglages(None)
+    r["course_servo_deg"] = 270.0
+    r["touches"] = {"_commentaire": "x", "z": 225.0, "s": 140.0, "au_demarrage": "z"}
+    liaison = C.CameSimulee(course_deg=270.0)
+    tester_came.clavier(liaison, r, touches=["a", "s", "q", "Z", "x", "", "\x13", "s"])
+    assert [c for _, c in liaison.commandes] == ["A 225.0", "P 1", "A 140.0", "P 0", "A 225.0"]
+    vrai = C.charger_reglages()["touches"]                         # les réglages de Jean
+    assert (vrai["z"], vrai["s"], vrai["au_demarrage"]) == (225.0, 140.0, "z")
+
+
 class ConducteurAvecCame(ConducteurSimule):
     """Le robot d'essai, qui note les gestes demandés aux actionneurs."""
 

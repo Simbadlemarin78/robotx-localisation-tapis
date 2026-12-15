@@ -6,6 +6,7 @@ alimentation du servo et des pompes allumée. MAINS LOIN DE LA CAME : la
 première fois, le servo va d'un coup à l'angle demandé.
 
   python3 -m scripts.tester_came                 # test guidé : servo, pompes, prise d'une pierre à la main
+  python3 -m scripts.tester_came --clavier       # commander la came au clavier, une touche = une action
   python3 -m scripts.tester_came --regler        # régler les angles transport / prise / bascule
   python3 -m scripts.tester_came --lister        # quels ports série, et quelle carte sur chacun ?
   python -m scripts.tester_came --simulation     # sur le PC, sans matériel, pour voir le déroulé
@@ -14,6 +15,13 @@ Le port est trouvé tout seul (la carte qui répond « PRET came ») ; sinon
 --port /dev/ttyUSB0 (ou /dev/ttyACM1...). Ctrl+C arrête tout : pompes
 éteintes, servo relâché (et la carte coupe tout seule au bout de 1 s sans
 nouvelles du Pi).
+
+Mode --clavier : une touche suffit, sans Entrée. Au lancement la came va à
+la position de départ. Les touches et leurs angles sont dans config/came.json
+(« touches »). Avec les réglages de Jean (15/12/2026) :
+  z         came à 225°                         s   came à 140°
+  a         pompes allumées                      q   pompes éteintes
+  Ctrl+S    arrêter le programme (Ctrl+C aussi) : pompes éteintes, servo relâché
 
 Mode --regler : taper une commande puis Entrée. Les angles sont de vrais
 degrés, de 0 à la course du servo (course_servo_deg dans config/came.json).
@@ -26,6 +34,8 @@ degrés, de 0 à la course du servo (course_servo_deg dans config/came.json).
 """
 
 import argparse
+import os
+import sys
 import time
 
 from tapis import came as C
@@ -178,6 +188,77 @@ def regler(liaison, reglages, chemin, lignes=None):
     print(f"Angles : transport {a['transport']}°, prise {a['prise']}°, bascule {a['bascule']}°.", flush=True)
 
 
+def lire_touche():
+    """Une touche du clavier, sans attendre Entrée. Ctrl+S donne « \\x13 », Ctrl+C « \\x03 » (ou
+    l'arrêt habituel) ; une touche spéciale (flèche, F1...) donne une chaîne vide."""
+    if os.name == "nt":                          # Windows (essais sur le PC)
+        import msvcrt
+        c = msvcrt.getwch()
+        if c in ("\x00", "\xe0"):               # touche spéciale : un deuxième code suit, à jeter
+            msvcrt.getwch()
+            return ""
+        return c
+    import termios                               # Linux (le Pi, par SSH)
+    fd = sys.stdin.fileno()
+    ancien = termios.tcgetattr(fd)
+    try:
+        nouveau = termios.tcgetattr(fd)
+        nouveau[0] &= ~termios.IXON              # sans ça, Ctrl+S fige l'affichage au lieu d'arriver ici
+        nouveau[3] &= ~(termios.ICANON | termios.ECHO)
+        nouveau[6][termios.VMIN], nouveau[6][termios.VTIME] = 1, 0
+        termios.tcsetattr(fd, termios.TCSADRAIN, nouveau)
+        c = sys.stdin.read(1)
+        if c == "":                              # plus de clavier (SSH coupé) : on arrête
+            raise EOFError
+        return c
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, ancien)
+
+
+def clavier(liaison, reglages, touches=None):
+    """Commander la came au clavier, une touche = une action (sans Entrée). Les touches qui
+    déplacent la came et leurs angles viennent de reglages["touches"] ; a allume les pompes,
+    q les éteint ; seul Ctrl+S (ou Ctrl+C) arrête. `touches` : touches données d'avance (essais)."""
+    r = reglages.get("touches") or {}
+    course = float(reglages.get("course_servo_deg", 180.0))
+    angles = {str(k).lower(): min(course, max(0.0, float(v))) for k, v in r.items()
+              if len(str(k)) == 1 and str(k).lower() not in ("a", "q") and not isinstance(v, str)}
+    if not angles:
+        raise SystemExit("Aucune touche réglée : ajoute « touches » dans config/came.json, par exemple "
+                         '"touches": {"z": 225, "s": 140, "au_demarrage": "z"}.')
+    depart = str(r.get("au_demarrage", "")).lower()
+    if depart not in angles:
+        depart = next(iter(angles))
+    aide = "   ".join([f"{t} : came à {a:g}°" for t, a in angles.items()]
+                      + ["a : pompes allumées", "q : pompes éteintes", "Ctrl+S : arrêter"])
+    print("Commande au clavier, une touche suffit (pas besoin d'Entrée).", flush=True)
+    print("  " + aide, flush=True)
+    print(f"MAINS LOIN DE LA CAME : elle va à {angles[depart]:g}° (touche {depart}), d'un coup la première fois.",
+          flush=True)
+    liaison.angle(angles[depart])
+    lire = iter(touches) if touches is not None else None
+    while True:
+        try:
+            c = next(lire) if lire is not None else lire_touche()
+        except (StopIteration, EOFError):
+            break
+        if c in ("\x13", "\x03"):                # Ctrl+S, Ctrl+C
+            print("Arrêt demandé.", flush=True)
+            break
+        c = c.lower()
+        if c in angles:
+            liaison.angle(angles[c])
+            print(f"  {c} : came à {angles[c]:g}°", flush=True)
+        elif c == "a":
+            liaison.pompes(True)
+            print("  a : pompes ALLUMÉES", flush=True)
+        elif c == "q":
+            liaison.pompes(False)
+            print("  q : pompes éteintes", flush=True)
+        elif c.strip() and c.isprintable():
+            print(f"  touche « {c} » sans effet.   {aide}", flush=True)
+
+
 def lister():
     ports = C.ports_serie()
     if not ports:
@@ -193,6 +274,8 @@ def main():
     ap.add_argument("--port", default="auto", help="port de la carte de la came (défaut : trouvé tout seul)")
     ap.add_argument("--simulation", action="store_true", help="sans matériel")
     ap.add_argument("--regler", action="store_true", help="régler les angles des positions")
+    ap.add_argument("--clavier", action="store_true",
+                    help="commander la came au clavier : une touche = une action, Ctrl+S pour arrêter")
     ap.add_argument("--lister", action="store_true", help="ports série et carte annoncée sur chacun")
     ap.add_argument("--config", default=C.CHEMIN_CONFIG, help="réglages de la came (défaut config/came.json)")
     ap.add_argument("--auto", action="store_true", help="test guidé sans attendre Entrée (essais)")
@@ -206,7 +289,9 @@ def main():
         print("Carte :", m, flush=True)
     try:
         liaison.vitesse(reglages["vitesse_servo_deg_s"])
-        if args.regler:
+        if args.clavier:
+            clavier(liaison, reglages)
+        elif args.regler:
             regler(liaison, reglages, args.config)
         else:
             test_guide(liaison, reglages, auto=args.auto)
