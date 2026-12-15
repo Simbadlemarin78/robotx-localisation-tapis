@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1750 1060" width="1750" height="1060" font-family="Arial, Helvetica, sans-serif">
-  <rect width="1750" height="1060" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1750 1490" width="1750" height="1490" font-family="Arial, Helvetica, sans-serif">
+  <rect width="1750" height="1490" fill="#ffffff"/>
 
   <!-- Titre -->
   <text x="30" y="46" font-size="30" font-weight="bold" fill="#111">Came à ventouses : câblage pour les premiers essais</text>
@@ -163,15 +163,101 @@
   <text x="235" y="1002" font-size="14" font-weight="bold" fill="#b71c1c">elle ne doit toucher aucun métal.</text>
 
   <!-- ===== Légende ===== -->
+  <rect x="30" y="1060" width="490" height="405" rx="10" fill="#fafafa" stroke="#999" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="50" y="1094" font-size="18" font-weight="bold" fill="#111">Légende</text>
   <g font-size="15" fill="#111">
-    <path d="M580 985 H630" stroke="#e67e22" stroke-width="7"/><text x="640" y="990">24 V</text>
-    <path d="M720 985 H770" stroke="#d62728" stroke-width="7"/><text x="780" y="990">12 V</text>
-    <path d="M860 985 H910" stroke="#c2185b" stroke-width="7"/><text x="920" y="990">6 V du servo</text>
-    <path d="M1060 985 H1110" stroke="#222" stroke-width="7"/><text x="1120" y="990">masse (−)</text>
-    <path d="M1240 985 H1290" stroke="#1f77b4" stroke-width="7"/><text x="1300" y="990">− des pompes, coupé par le MOSFET</text>
-    <path d="M580 1022 H630" stroke="#2ca02c" stroke-width="3"/><text x="640" y="1027">commandes du Nano</text>
-    <path d="M830 1022 H880" stroke="#888" stroke-width="10"/><text x="890" y="1027">câble USB</text>
-    <path d="M1010 1022 H1060" stroke="#555" stroke-width="7"/><text x="1070" y="1027">gros fil (comme sur la base)</text>
-    <path d="M1310 1022 H1360" stroke="#555" stroke-width="3"/><text x="1370" y="1027">petit fil (Dupont)</text>
+    <path d="M55 1128 H115" stroke="#e67e22" stroke-width="7"/><text x="130" y="1133">24 V</text>
+    <path d="M55 1165 H115" stroke="#d62728" stroke-width="7"/><text x="130" y="1170">12 V</text>
+    <path d="M55 1202 H115" stroke="#c2185b" stroke-width="7"/><text x="130" y="1207">6 V du servo</text>
+    <path d="M55 1239 H115" stroke="#222" stroke-width="7"/><text x="130" y="1244">masse (−)</text>
+    <path d="M55 1276 H115" stroke="#1f77b4" stroke-width="7"/><text x="130" y="1281">− des pompes, coupé par le MOSFET</text>
+    <path d="M55 1313 H115" stroke="#2ca02c" stroke-width="3"/><text x="130" y="1318">commandes du Nano</text>
+    <path d="M55 1350 H115" stroke="#888" stroke-width="10"/><text x="130" y="1355">câble USB</text>
+    <path d="M55 1387 H115" stroke="#555" stroke-width="7"/><text x="130" y="1392">gros fil (comme sur la base)</text>
+    <path d="M55 1424 H115" stroke="#555" stroke-width="3"/><text x="130" y="1429">petit fil (Dupont)</text>
   </g>
+
+  <!-- ===== Encart : broches du Nano ===== -->
+  <rect x="560" y="975" width="1160" height="490" rx="10" fill="#fafafa" stroke="#999" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="580" y="1009" font-size="18" font-weight="bold" fill="#111">L'Arduino Nano, vu de dessus, prise USB en haut</text>
+  <text x="580" y="1031" font-size="14" fill="#333">Seules trois broches servent, toutes du même côté.</text>
+  <rect x="800" y="1052" width="150" height="382" rx="6" fill="#1565c0" stroke="#0d47a1" stroke-width="2"/>
+  <rect x="843.0" y="1038" width="64" height="52" rx="4" fill="#cfd8dc" stroke="#555" stroke-width="2"/>
+  <text x="875.0" y="1070" font-size="13" font-weight="bold" fill="#333" text-anchor="middle">USB</text>
+  <rect x="849.0" y="1160" width="52" height="52" fill="#222" transform="rotate(45 875.0 1186)"/>
+  <rect x="859.0" y="1276" width="32" height="18" rx="3" fill="#eceff1" stroke="#555" stroke-width="1.5"/>
+  <text x="875.0" y="1346" font-size="15" font-weight="bold" fill="#bbdefb" text-anchor="middle">NANO</text>
+  <circle cx="813" cy="1100" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1105" font-size="13" fill="#555" text-anchor="end">D13</text>
+  <circle cx="813" cy="1122" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1127" font-size="13" fill="#555" text-anchor="end">3V3</text>
+  <circle cx="813" cy="1144" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1149" font-size="13" fill="#555" text-anchor="end">REF</text>
+  <circle cx="813" cy="1166" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1171" font-size="13" fill="#555" text-anchor="end">A0</text>
+  <circle cx="813" cy="1188" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1193" font-size="13" fill="#555" text-anchor="end">A1</text>
+  <circle cx="813" cy="1210" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1215" font-size="13" fill="#555" text-anchor="end">A2</text>
+  <circle cx="813" cy="1232" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1237" font-size="13" fill="#555" text-anchor="end">A3</text>
+  <circle cx="813" cy="1254" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1259" font-size="13" fill="#555" text-anchor="end">A4</text>
+  <circle cx="813" cy="1276" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1281" font-size="13" fill="#555" text-anchor="end">A5</text>
+  <circle cx="813" cy="1298" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1303" font-size="13" fill="#555" text-anchor="end">A6</text>
+  <circle cx="813" cy="1320" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1325" font-size="13" fill="#555" text-anchor="end">A7</text>
+  <circle cx="813" cy="1342" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1347" font-size="14" font-weight="bold" fill="#b71c1c" text-anchor="end">5V</text>
+  <path d="M750 1342 H705" stroke="#b71c1c" stroke-width="2" fill="none"/>
+  <text x="698" y="1347" font-size="14" font-weight="bold" fill="#b71c1c" text-anchor="end">ne rien brancher</text>
+  <circle cx="813" cy="1364" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1369" font-size="13" fill="#555" text-anchor="end">RST</text>
+  <circle cx="813" cy="1386" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1391" font-size="13" fill="#555" text-anchor="end">GND</text>
+  <circle cx="813" cy="1408" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="790" y="1413" font-size="14" font-weight="bold" fill="#b71c1c" text-anchor="end">VIN</text>
+  <path d="M750 1408 H705" stroke="#b71c1c" stroke-width="2" fill="none"/>
+  <text x="698" y="1413" font-size="14" font-weight="bold" fill="#b71c1c" text-anchor="end">ne rien brancher</text>
+  <circle cx="937" cy="1100" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1105" font-size="13" fill="#555">D12</text>
+  <circle cx="937" cy="1122" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1127" font-size="13" fill="#555">D11</text>
+  <circle cx="937" cy="1144" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1149" font-size="13" fill="#555">D10</text>
+  <circle cx="937" cy="1166" r="9" fill="#2ca02c" stroke="#ffffff" stroke-width="2.5"/>
+  <text x="960" y="1172" font-size="16" font-weight="bold" fill="#2ca02c">D9</text>
+  <path d="M1002 1166 H1055" stroke="#2ca02c" stroke-width="3" fill="none"/>
+  <text x="1065" y="1172" font-size="17" font-weight="bold" fill="#2ca02c">D9 : le fil blanc du servo (signal)</text>
+  <circle cx="937" cy="1188" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1193" font-size="13" fill="#555">D8</text>
+  <circle cx="937" cy="1210" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1215" font-size="13" fill="#555">D7</text>
+  <circle cx="937" cy="1232" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1237" font-size="13" fill="#555">D6</text>
+  <circle cx="937" cy="1254" r="9" fill="#2ca02c" stroke="#ffffff" stroke-width="2.5"/>
+  <text x="960" y="1260" font-size="16" font-weight="bold" fill="#2ca02c">D5</text>
+  <path d="M1002 1254 H1055" stroke="#2ca02c" stroke-width="3" fill="none"/>
+  <text x="1065" y="1260" font-size="17" font-weight="bold" fill="#2ca02c">D5 : la patte de gauche du MOSFET (G)</text>
+  <circle cx="937" cy="1276" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1281" font-size="13" fill="#555">D4</text>
+  <circle cx="937" cy="1298" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1303" font-size="13" fill="#555">D3</text>
+  <circle cx="937" cy="1320" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1325" font-size="13" fill="#555">D2</text>
+  <circle cx="937" cy="1342" r="9" fill="#111" stroke="#ffffff" stroke-width="2.5"/>
+  <text x="960" y="1348" font-size="16" font-weight="bold" fill="#111">GND</text>
+  <path d="M1002 1342 H1055" stroke="#111" stroke-width="3" fill="none"/>
+  <text x="1065" y="1348" font-size="17" font-weight="bold" fill="#111">GND : le WAGO de la masse</text>
+  <circle cx="937" cy="1364" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1369" font-size="13" fill="#555">RST</text>
+  <circle cx="937" cy="1386" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1391" font-size="13" fill="#555">RX0</text>
+  <circle cx="937" cy="1408" r="6" fill="#ffd54f" stroke="#795548" stroke-width="1.5"/>
+  <text x="960" y="1413" font-size="13" fill="#555">TX1</text>
+  <path d="M911.0 1060 H1055" stroke="#777" stroke-width="3" fill="none"/>
+  <text x="1065" y="1066" font-size="17" font-weight="bold" fill="#555">prise mini-USB : vers le Raspberry Pi</text>
+  <text x="1065" y="1414" font-size="14" fill="#333">Tous les autres fils de l'ancien montage s'enlèvent.</text>
 </svg>
