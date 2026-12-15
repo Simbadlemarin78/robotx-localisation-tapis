@@ -13,6 +13,7 @@ la garde.
   python -m scripts.simuler_partie --couleur bleu
   python -m scripts.simuler_partie --adversaire 1100 1000 0      # robot adverse immobile à cet endroit
   python -m scripts.simuler_partie --bruit 5                     # erreur de position de 5 mm
+  python -m scripts.simuler_partie --ramassage --vitesse 250     # vraie partie de ramassage (config/ramassage.json)
 Image : donnees/jeu/partie_<couleur>.png (carte, pierres, trajet du robot).
 """
 
@@ -32,13 +33,20 @@ DONNEES = os.path.join(os.path.dirname(__file__), "..", "donnees")
 
 
 def jouer(couleur="jaune", adversaire=None, dt=0.02, duree_max=130.0, vitesse=600.0, duree_match=100.0,
-          bouger_adversaire=None, bavard=True, bruit=0.0, graine=1, actions=None):
+          bouger_adversaire=None, bavard=True, bruit=0.0, graine=1, actions=None, ramassage=None):
     """Joue une partie. Renvoie (partie, conducteur, contacts).
     contacts : liste de (instant, quoi), comptés par le juge.
-    bouger_adversaire(partie, t) : appelée après chaque pas (t : l'instant atteint)."""
+    bouger_adversaire(partie, t) : appelée après chaque pas (t : l'instant atteint).
+    ramassage : réglages de jeu/ramassage.py (vraie partie de ramassage : le plan seul, avec la vraie came)."""
     cond = ConducteurSimule(T.depart(couleur), vitesse, bruit=bruit, graine=graine, dt=dt)
-    partie = Partie(cond, couleur, duree_match=duree_match, actions=actions,
-                    journal=(print if bavard else (lambda s: None)))
+    if ramassage is not None:
+        from jeu import ramassage as R
+        partie = Partie(cond, couleur, config=R.config_jeu(ramassage), duree_match=duree_match,
+                        actions=R.actions(ramassage), plan_seul=True, fin_plan="retour", miroir_cotes=False,
+                        journal=(print if bavard else (lambda s: None)))
+    else:
+        partie = Partie(cond, couleur, duree_match=duree_match, actions=actions,
+                        journal=(print if bavard else (lambda s: None)))
     cond.garde = partie.mouvement_autorise
     if adversaire is not None:
         partie.placer_adversaire(*adversaire)
@@ -145,9 +153,20 @@ def main():
     ap.add_argument("--duree-match", type=float, default=100.0, help="100 = règlement ; 0 = sans limite")
     ap.add_argument("--bruit", type=float, default=0.0, help="erreur de position simulée (mm)")
     ap.add_argument("--graine", type=int, default=1, help="tirage au hasard de l'erreur de position")
+    ap.add_argument("--ramassage", nargs="?", const="config/ramassage.json", default=None,
+                    help="vraie partie de ramassage (jeu/ramassage.py) avec ces réglages")
     args = ap.parse_args()
+    ramassage = None
+    if args.ramassage:
+        from jeu import ramassage as R
+        chemin = args.ramassage if os.path.exists(args.ramassage) else \
+            os.path.join(os.path.dirname(__file__), "..", args.ramassage)
+        ramassage = R.charger(chemin)
+        for ligne in R.resume(ramassage):
+            print(ligne)
     partie, cond, contacts = jouer(args.couleur, args.adversaire, vitesse=args.vitesse,
-                                   duree_match=args.duree_match, bruit=args.bruit, graine=args.graine)
+                                   duree_match=args.duree_match, bruit=args.bruit, graine=args.graine,
+                                   ramassage=ramassage)
     print()
     print(f"État : {partie.etat} — {partie.statut}")
     s = partie.score_final or partie.monde.score(cond.pose_vraie())
@@ -158,7 +177,7 @@ def main():
           f"(décision la plus longue : {partie.calcul_max_ms:.0f} ms)")
     print(f"Contacts : {len(contacts)}" + ("" if not contacts else f" (premier : {contacts[0]})"))
     os.makedirs(os.path.join(DONNEES, "jeu"), exist_ok=True)
-    sortie = os.path.join(DONNEES, "jeu", f"partie_{args.couleur}.png")
+    sortie = os.path.join(DONNEES, "jeu", f"{'ramassage' if ramassage else 'partie'}_{args.couleur}.png")
     dessiner(partie.monde, cond.trace, sortie, cond.pose_vraie())
     print("Image :", os.path.abspath(sortie))
 

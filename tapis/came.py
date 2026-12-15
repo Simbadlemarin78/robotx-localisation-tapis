@@ -44,6 +44,8 @@ REGLAGES_DEFAUT = {
     # Angles du servo (vrais degrés, de 0 à course_servo_deg) : valeurs d'attente, à régler avec
     # scripts/tester_came.py --regler.
     "angles_deg": {"transport": 90.0, "prise": 90.0, "bascule": 0.0},
+    # Facultatif : "pose" dans angles_deg = angle où la came redescend avant de lâcher (came qui soulève
+    # la pile en transport). Absent : les pompes s'éteignent là où est la came.
     "vitesse_servo_deg_s": 120.0,      # le servo tourne au plus à cette vitesse, en vrais degrés (0 : d'un coup)
     "temps_vide_s": 0.6,               # pompes allumées au contact : la pile est tenue au bout de ce temps
     "temps_lacher_s": 0.4,             # pompes éteintes : la pile est lâchée au bout de ce temps
@@ -337,7 +339,9 @@ class Came:
       preparer   avant d'aller prendre une pile : came en position de prise
       aspirer    fin de l'approche d'une prise : pompes allumées, came en prise
       pris       la pile est tenue : came en position de transport
-      lacher     pose (ou pose par terre) : pompes éteintes, vanne ouverte
+      lacher     pose (ou pose par terre) : pompes éteintes, vanne ouverte ; avec un angle « pose »
+                 réglé (angles_deg.pose), la came y redescend d'abord, et les pompes s'éteignent
+                 quand elle y est (fil à part : la partie n'attend pas)
       basculer   quart de tour : came en position de bascule
       fin        fin du match (100 s) : tout coupé
       fin_essai  fin d'un essai (--essai-prise) : la came garde la pile
@@ -351,18 +355,45 @@ class Came:
         self.reglages = reglages or charger_reglages()
         self.journal = journal or (lambda texte: print(texte, flush=True))
         self.dernier = None              # (geste, instant)
+        self.vise = None                 # dernier angle demandé (vrais degrés), None : pas encore commandé
+        self.n_geste = 0                 # un geste nouveau annule le lâcher différé d'avant
         self.liaison.vitesse(self.reglages["vitesse_servo_deg_s"])
 
     def angle_de(self, position):
         return float(self.reglages["angles_deg"][position])
 
+    def angle_pose(self):
+        """Angle où la came redescend avant de lâcher, ou None (lâcher là où elle est)."""
+        a = self.reglages["angles_deg"].get("pose")
+        return None if a is None else float(a)
+
     def aller(self, position):
-        self.liaison.angle(self.angle_de(position))
+        self.aller_angle(self.angle_de(position))
+
+    def aller_angle(self, a):
+        self.vise = float(a)
+        self.liaison.angle(self.vise)
+
+    def trajet_s(self, de, vers):
+        """Temps que met le servo pour aller d'un angle à l'autre (vrais degrés), à la vitesse réglée.
+        Angle de départ inconnu : toute la course."""
+        v = float(self.reglages["vitesse_servo_deg_s"])
+        if de is None:
+            de = vers + float(self.reglages["course_servo_deg"])
+        return 0.3 if v <= 0 else abs(float(vers) - float(de)) / v
+
+    def _lacher_dans(self, delai, n):
+        def lacher():
+            time.sleep(delai)
+            if self.n_geste == n:        # aucun autre geste depuis : on lâche
+                self.liaison.lacher()
+        threading.Thread(target=lacher, daemon=True).start()
 
     def geste(self, nom):
         if nom not in self.GESTES:
             raise ValueError(f"geste inconnu pour la came : {nom}")
         self.dernier = (nom, time.monotonic())
+        self.n_geste += 1
         if nom in ("preparer", "aspirer"):
             self.aller("prise")
             if nom == "aspirer":
@@ -370,15 +401,27 @@ class Came:
         elif nom == "pris":
             self.aller("transport")
         elif nom == "lacher":
-            self.liaison.lacher()
+            a, de = self.angle_pose(), self.vise
+            if a is None or (de is not None and abs(a - de) < 0.5):
+                self.liaison.lacher()
+            else:                        # redescendre, puis lâcher quand la came y est
+                self.aller_angle(a)
+                self._lacher_dans(self.trajet_s(de, a) + 0.1, self.n_geste)
         elif nom == "basculer":
             self.aller("bascule")
         elif nom in ("fin", "couper"):
             self.liaison.couper()
 
     def duree(self, type_action):
-        """Temps du geste (s) pour la partie : prendre, poser, basculer."""
-        return {"prendre": self.reglages["temps_vide_s"], "poser": self.reglages["temps_lacher_s"],
+        """Temps du geste (s) pour la partie : prendre, poser, basculer. Une pose avec un angle « pose »
+        compte aussi la descente de la came (depuis la position de transport)."""
+        poser = float(self.reglages["temps_lacher_s"])
+        a = self.angle_pose()
+        if a is not None:
+            depart = self.vise if self.vise is not None else self.angle_de("transport")
+            if abs(a - depart) >= 0.5:
+                poser += self.trajet_s(depart, a) + 0.1
+        return {"prendre": self.reglages["temps_vide_s"], "poser": poser,
                 "basculer": self.reglages["temps_bascule_s"]}.get(type_action)
 
     def etat(self):

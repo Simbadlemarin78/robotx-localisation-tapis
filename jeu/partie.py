@@ -12,7 +12,10 @@ Le pilote (scripts/piloter.py, ou ConducteurSimule pour les essais) doit offrir 
   actionner(geste, emplacement)        facultatif : les vrais actionneurs (la came : tapis/came.py). Gestes :
                                        preparer, aspirer, pris, lacher, basculer, fin, fin_essai
   duree_geste(type, emplacement) -> s  facultatif : durée d'une prise ou d'une pose avec les vrais
-                                       actionneurs (None : la durée de la simulation, T_ACTION_S)
+                                       actionneurs (None : la durée de la simulation, T_ACTION_S). Une
+                                       pose avec les vrais actionneurs se compte depuis l'arrêt du robot
+                                       (le lâcher part à l'arrêt : la came redescend, puis les pompes
+                                       s'éteignent)
 
 Le robot ne s'arrête plus entre deux actions (étape 9, 02/12/2026) :
   - un chemin est donné en entier au pilote, qui arrondit les virages et
@@ -164,11 +167,18 @@ def interieur(couleur, pose):
 
 class Partie:
     def __init__(self, conducteur, couleur="jaune", config=None, duree_match=DUREE_MATCH_S, actions=None,
-                 journal=None, plan_seul=False):
+                 journal=None, plan_seul=False, fin_plan="depart", miroir_cotes=True):
         self.cond = conducteur
         # Essai (piloter --essai-prise) : le robot ne fait que les actions données, revient à son point de
         # départ, puis s'arrête (sans plan seul, il continue la partie tout seul après le plan).
         self.plan_seul = plan_seul
+        # Plan seul, une fois le plan fait : « depart » (essai) revenir au point de départ, la came garde ce
+        # qu'elle tient ; « retour » (vraie partie de ramassage, jeu/ramassage.py) rentrer dans la salle du
+        # trône (10 points), puis tout couper.
+        self.fin_plan = fin_plan
+        # Pour le bleu, les emplacements de gauche passent à droite (robot symétrique) ; pas pour un vrai
+        # mécanisme qui n'existe que d'un côté (la came du flanc gauche).
+        self.miroir_cotes = miroir_cotes
         self.verrou = threading.RLock()
         self.config = config or charger_config()
         self.monde = Monde(self.config, couleur)
@@ -269,11 +279,13 @@ class Partie:
             self.monde.adversaire = adv
             self.mode = "match"
             # Le retour n'est pas dans la liste : il se décide à l'horloge.
-            self.nominal = [a for a in strategie(self.monde.couleur, self.actions_modele) if a.type != "retour"]
+            self.nominal = [a for a in strategie(self.monde.couleur, self.actions_modele, self.miroir_cotes)
+                            if a.type != "retour"]
             self.etat, self.phase, self.t0 = "en_cours", "calcul", t
-            self.depart_essai = self.cond.pose_actuelle() if self.plan_seul else None
+            self.depart_essai = self.cond.pose_actuelle() if self.plan_seul and self.fin_plan == "depart" else None
             self.note(f"début de la partie ({self.monde.couleur})" if not self.plan_seul else
-                      f"début de l'essai ({', '.join(a.titre or a.type for a in self.nominal)})", t)
+                      f"début de {'la partie' if self.fin_plan == 'retour' else 'l’essai'} "
+                      f"({self.monde.couleur} : {', '.join(a.titre or a.type for a in self.nominal)})", t)
         return True
 
     def pause(self):
@@ -736,6 +748,22 @@ class Partie:
                         self._fin_clic("aucun chemin possible")
             return
         if self.plan_seul and not self.nominal:
+            if self.fin_plan == "retour":
+                # Vraie partie de ramassage : le plan est fait, rentrer dans la salle du trône (10 points).
+                if self._chez_soi(pose):
+                    with self.verrou:
+                        if self.etat == "en_cours" and self.phase == "calcul":
+                            self._finir(t, pose, "plan fini, de retour dans la salle du trône")
+                    return
+                if t - self.t_retour > 1.0:
+                    self.t_retour = t
+                    if self._essayer(t, dep, m, _retour()):
+                        return
+                with self.verrou:
+                    if self.etat == "en_cours" and self.phase == "calcul":
+                        self.statut = "plan fini : pas encore de chemin pour rentrer, nouvel essai"
+                        self.phase, self.t_action = "attente", t + REESSAI_S
+                return
             # Essai : le plan est fait. Retour au point de départ (avec ce que le robot tient), puis arrêt.
             if self.depart_essai is not None:
                 but, self.depart_essai = tuple(self.depart_essai), None
@@ -2221,10 +2249,12 @@ class Partie:
         except Exception as e:
             self.note(f"actionneur ({geste}) : {e!r}")
 
-    def _duree_geste(self, a):
+    def _duree_geste(self, a, reelle=False):
+        """Durée d'une prise ou d'une pose : celle des vrais actionneurs s'il y en a, sinon T_ACTION_S.
+        reelle : None quand ce n'est pas un vrai actionneur."""
         f = getattr(self.cond, "duree_geste", None)
         d = f(a.type, a.emplacement) if f is not None else None
-        return T_ACTION_S if d is None else d
+        return d if reelle or d is not None else T_ACTION_S
 
     def _lancer(self, a):
         if a.type == "prendre":
@@ -2365,6 +2395,10 @@ class Partie:
                 self.t_pile = None
                 self.phase = "action"
                 self.t_action = max(t + T_CONTACT_S, (t if self.t_geste is None else self.t_geste) + self._duree_geste(a))
+                if a.type == "poser" and self._duree_geste(a, reelle=True) is not None:
+                    # Vrai actionneur : le lâcher part maintenant, robot arrêté (la came redescend, puis les
+                    # pompes s'éteignent) ; le robot ne repart pas avant qu'il soit fini.
+                    self.t_action = max(self.t_action, t + self._duree_geste(a))
                 if a.type == "prendre":
                     if self.t_geste is None:
                         self._actionner("aspirer", a.emplacement)
@@ -2423,7 +2457,7 @@ class Partie:
 
     def _finir(self, t, pose, raison):
         self.cond.arreter_match()
-        self._actionner("fin_essai" if self.plan_seul else "fin", None)
+        self._actionner("fin_essai" if self.plan_seul and self.fin_plan == "depart" else "fin", None)
         self.etat, self.phase, self.cible = "finie", None, None
         self.t_fin = t
         self.score_final = self.monde.score(pose)

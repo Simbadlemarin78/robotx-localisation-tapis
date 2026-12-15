@@ -94,13 +94,17 @@ def _echanger_cote(nom):
     return nom
 
 
-def strategie(couleur, actions=None):
-    """Liste d'actions pour cette couleur (écrite pour le jaune)."""
+def strategie(couleur, actions=None, miroir_cotes=True):
+    """Liste d'actions pour cette couleur (écrite pour le jaune).
+    miroir_cotes : pour le bleu, les emplacements de gauche passent à droite
+    (robot symétrique) ; False quand l'emplacement est un vrai mécanisme qui
+    n'existe que d'un côté (la came du flanc gauche, jeu/ramassage.py)."""
     sortie = []
     for a in actions or VOYAGE:
         b = Action(**a.__dict__)
         if couleur != "jaune":
-            b.emplacement = _echanger_cote(a.emplacement)
+            if miroir_cotes:
+                b.emplacement = _echanger_cote(a.emplacement)
             b.pierre = _echanger_cote(a.pierre)
             if a.type == "prendre":
                 b.cible = T.nom_miroir(a.cible, couleur)

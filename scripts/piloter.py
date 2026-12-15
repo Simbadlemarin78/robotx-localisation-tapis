@@ -298,7 +298,9 @@ class Pilote:
                 v.flux.start()
         self.simulation = args.simulation
         # Came à ventouses (--came) : carte à part (arduino/came/came.ino), ou simulée avec --simulation.
-        self.came, self.gestes = None, []
+        # emplacement_came : l'emplacement de la partie qui est la vraie came (« avant » ; le flanc gauche
+        # en vraie partie de ramassage, --ramassage).
+        self.came, self.gestes, self.emplacement_came = None, [], "avant"
         if getattr(args, "came", None):
             from tapis.came import Came, charger_reglages, ouvrir
             reglages_came = charger_reglages()
@@ -716,9 +718,9 @@ class Pilote:
         self._arreter("partie : arrêt")
 
     def actionner(self, geste, emplacement):
-        """La partie demande un geste (jeu/partie.py) : seule la came (face avant) existe en vrai ; les
-        autres emplacements (côtés, linteau) restent virtuels."""
-        if self.came is None or emplacement not in ("avant", None):
+        """La partie demande un geste (jeu/partie.py) : seule la came existe en vrai (face avant, ou le
+        flanc de --ramassage) ; les autres emplacements (côtés, linteau) restent virtuels."""
+        if self.came is None or emplacement not in (self.emplacement_came, None):
             return
         self.came.geste(geste)
         t = time.monotonic() - getattr(self, "t_debut", time.monotonic())
@@ -726,7 +728,7 @@ class Pilote:
         print(f"Came : {geste}", flush=True)
 
     def duree_geste(self, type_action, emplacement):
-        if self.came is None or emplacement != "avant":
+        if self.came is None or emplacement != self.emplacement_came:
             return None
         return self.came.duree(type_action)
 
@@ -1161,9 +1163,26 @@ def main():
     ap.add_argument("--essai-prise", choices=sorted(CARRIERES), default=None,
                     help="essai : le robot va prendre cette carrière avec la came, revient à son point de "
                          "départ, et s'arrête (bouton « Démarrer » de la page). Couleur : --jeu (jaune par défaut)")
+    ap.add_argument("--ramassage", nargs="?", const="config/ramassage.json", default=None,
+                    help="VRAIE partie de ramassage (jeu/ramassage.py) : la came prend de vraies pierres dans "
+                         "les carrières du plan et les pose dans les murs de notre château, puis le robot rentre "
+                         "(réglages : config/ramassage.json, ou le fichier donné). Avec --came. Couleur : --jeu "
+                         "(jaune par défaut)")
     args = ap.parse_args()
-    if args.essai_prise and not args.jeu:
+    if (args.essai_prise or args.ramassage) and not args.jeu:
         args.jeu = "jaune"
+    if args.ramassage and args.essai_prise:
+        ap.error("--ramassage et --essai-prise ne vont pas ensemble")
+    reglages_ramassage = None
+    if args.ramassage:
+        from jeu import ramassage
+        chemin = args.ramassage if os.path.isabs(args.ramassage) or os.path.exists(args.ramassage) else \
+            os.path.join(os.path.dirname(__file__), "..", args.ramassage)
+        try:
+            reglages_ramassage = ramassage.charger(chemin)
+        except (ValueError, OSError) as e:
+            raise SystemExit(f"Réglages du ramassage illisibles : {e}")
+        args.nom = args.nom or "ramassage"
     if args.taille is None:
         args.taille = "640x360" if args.simulation else "1152x648"
     verifier_port_libre(args.port_web)
@@ -1193,6 +1212,8 @@ def main():
                                          "accel_limite_arduino": round(pilote.accel_limite, 1)}
         infos["arduino"] = {"reglages": pilote.reglages_arduino, "avertissement": pilote.avertissement}
         infos["stabilisation_cameras"] = bool(P.STABILISATION)
+        if reglages_ramassage is not None:
+            infos["ramassage"] = reglages_ramassage
     except Exception as e:                       # le robot doit pouvoir rouler même sans ces informations
         print(f"ATTENTION : infos.json incomplet ({e!r})", flush=True)
         infos = {"dossier": os.path.basename(args.sortie), "debut": debut.isoformat(timespec="seconds"),
@@ -1211,6 +1232,15 @@ def main():
             titre = f"Essai : la came prend la carrière {args.essai_prise}"
             pilote.partie = Partie(pilote, args.jeu, cfg, duree_match=0, plan_seul=True,
                                    actions=[Action("prendre", "avant", args.essai_prise, titre=titre)])
+        elif reglages_ramassage is not None:
+            # Vraie partie : seulement les actions du plan (la vraie came), puis retour dans la salle du trône.
+            cfg = ramassage.config_jeu(reglages_ramassage, args.config_jeu)
+            pilote.emplacement_came = ramassage.emplacement(reglages_ramassage)
+            pilote.partie = Partie(pilote, args.jeu, cfg, duree_match=args.duree_match,
+                                   actions=ramassage.actions(reglages_ramassage), plan_seul=True,
+                                   fin_plan="retour", miroir_cotes=False)
+            for ligne in ramassage.resume(reglages_ramassage, cfg):
+                print(ligne, flush=True)
         else:
             pilote.partie = Partie(pilote, args.jeu, cfg, duree_match=args.duree_match)
         # La partie calcule ses chemins en Python pendant que la boucle de commande tourne. Python passe
@@ -1224,6 +1254,11 @@ def main():
             print(f"ESSAI DE PRISE : « Démarrer » -> le robot va prendre la carrière {args.essai_prise} avec la "
                   f"came{'' if pilote.came else ' (pas de came branchée : --came)'}, revient à son point de "
                   f"départ et s'arrête.", flush=True)
+        if reglages_ramassage is not None:
+            print(f"VRAIE PARTIE DE RAMASSAGE ({args.jeu}, {args.duree_match:.0f} s) : « Démarrer » -> le robot "
+                  f"prend les vraies pierres du plan et les pose dans nos murs, puis rentre dans la salle du "
+                  f"trône." + ("" if pilote.came else " ATTENTION : pas de came (--came) : les gestes ne sont "
+                               "que dans le journal."), flush=True)
     serveur(pilote, args.port_web)
     fil_localisation = threading.Thread(target=pilote.boucle_localisation, daemon=True)
     fil_localisation.start()
