@@ -8,8 +8,9 @@
   lui-même (sortie matérielle de la broche 9), sans tremblement.
 
   Elle commande :
-    - le servo qui tourne la came (signal sur SERVO_PIN, alimentation 5-6 V À PART :
-      jamais par le 5 V de l'Arduino, un servo de 40 kg·cm tire 2 à 3 A en forçant) ;
+    - le servo qui tourne la came, un DS3240MG (signal sur SERVO_PIN, alimentation 6 V À PART,
+      6,8 V au plus :
+      jamais par le 5 V de l'Arduino, ce servo tire 3 à 4 A en forçant) ;
     - les pompes à vide, par un module MOSFET (ou relais) sur POMPES_PIN ;
     - une électrovanne de mise à l'air pour lâcher plus vite (facultative, VANNE_PIN).
   Toutes les masses (GND) sont reliées : Arduino, module des pompes, alimentation du servo.
@@ -48,7 +49,7 @@ const bool VANNE_ACTIF_HAUT = true;
 const unsigned long DUREE_VANNE_MS = 300;     // vanne ouverte après un lâcher
 const unsigned long CHIEN_DE_GARDE_MS = 1000; // plus rien du Pi : tout s'arrête
 const float ANGLE_MIN = 0.0, ANGLE_MAX = 180.0;
-const int IMPULSION_MIN_US = 544, IMPULSION_MAX_US = 2400;   // 0° et 180°, comme la bibliothèque Servo
+const int IMPULSION_MIN_US = 500, IMPULSION_MAX_US = 2500;   // 0° et 180° : plage du DS3240MG (500 à 2500 µs)
 
 const int NB_POMPES = sizeof(POMPES_PIN) / sizeof(POMPES_PIN[0]);
 
