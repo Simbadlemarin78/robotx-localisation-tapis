@@ -332,7 +332,7 @@ alimenté par son seul câble USB (rien sur VIN ni 5V) :
 
 | Point | Fils qui s'y rejoignent |
 |---|---|
-| 24 V | pris sur les WAGO + et − de la base, après le BAU, vers l'entrée du convertisseur 24 → 12 V |
+| 24 V | + pris APRÈS le BAU, sur le fil qui va du BAU au bornier bleu des moteurs (le WAGO « + » de la base est avant le BAU) ; − sur le WAGO « − » ; vers l'entrée du convertisseur 24 → 12 V |
 | +12 V | sortie + du convertisseur, + de toutes les pompes, entrée + de l'abaisseur du servo, diode 1N4007 côté bague |
 | masse | sortie − du convertisseur, entrée − de l'abaisseur, source du MOSFET (patte de droite), GND du Nano, 10 kΩ |
 | − des pompes | − de toutes les pompes, drain du MOSFET (patte du milieu), diode côté sans bague |

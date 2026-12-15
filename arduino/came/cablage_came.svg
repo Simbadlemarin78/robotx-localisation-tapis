@@ -56,9 +56,9 @@
   <!-- ===== 24 V du robot ===== -->
   <rect x="30" y="400" width="170" height="180" rx="10" fill="#fff3e0" stroke="#e67e22" stroke-width="2.5"/>
   <text x="103" y="470" font-size="18" font-weight="bold" fill="#111" text-anchor="middle">24 V du robot</text>
-  <text x="103" y="494" font-size="14" fill="#333" text-anchor="middle">pris sur les WAGO</text>
-  <text x="103" y="512" font-size="14" fill="#333" text-anchor="middle">+ et − de la base,</text>
-  <text x="103" y="530" font-size="14" fill="#333" text-anchor="middle">après le BAU</text>
+  <text x="103" y="494" font-size="14" fill="#333" text-anchor="middle">+ : pris après le BAU,</text>
+  <text x="103" y="512" font-size="14" fill="#333" text-anchor="middle">sur le fil des moteurs</text>
+  <text x="103" y="530" font-size="14" fill="#333" text-anchor="middle">− : sur le WAGO «−»</text>
   <text x="185" y="447" font-size="20" font-weight="bold" fill="#e67e22" text-anchor="middle">+</text>
   <text x="185" y="547" font-size="20" font-weight="bold" fill="#111" text-anchor="middle">−</text>
 
