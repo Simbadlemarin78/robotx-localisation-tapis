@@ -324,9 +324,10 @@ emplacements restent virtuels. Les gestes sont notés dans `resume.json`
 | `tapis/came.py` | liaison série, came simulée, gestes (`preparer`, `aspirer`, `pris`, `lacher`, `basculer`, `fin`), réglages |
 | `config/came.json` | angles des positions, vitesse du servo, temps de prise et de lâcher |
 | `scripts/tester_came.py` | test de la came sur la table, réglage des angles |
-| `arduino/came/cablage_came.png` (`.svg`) | schéma de câblage |
+| `arduino/came/cablage_came.png` (`.svg`) | schéma de câblage des premiers essais : 3 pompes, sans protections |
+| `arduino/came/cablage_came_complet.png` (`.svg`) | schéma complet pour le PCB : fusible, diode, résistances de grille |
 
-Câblage (schéma : `arduino/came/cablage_came.png`), carte = Arduino Nano
+Câblage complet (schéma : `arduino/came/cablage_came_complet.png`), carte = Arduino Nano
 alimenté par son seul câble USB (rien sur VIN ni 5V) :
 
 | Point | Fils qui s'y rejoignent |
@@ -342,6 +343,12 @@ alimenté par son seul câble USB (rien sur VIN ni 5V) :
 L'IRFZ44N n'est pas un MOSFET « niveau logique » : commandé en 5 V, il suffit
 pour 1 à 1,5 A de pompes, à vérifier (moins de 0,5 V entre drain et source,
 pompes en marche ; sinon un deuxième en parallèle).
+
+Premiers essais (15/12/2026) : Jean câble sans fusible, sans diode et sans
+résistances (D5 directement sur la grille). Tant que la 10 kΩ manque, la
+grille flotte quand le Nano n'est pas alimenté : brancher l'USB du Nano avant
+d'allumer le 12 V, et couper le 12 V avant de le débrancher. Les protections
+sont à remettre sur le PCB.
 
 ## Calibrer un nouveau robot en une commande
 
