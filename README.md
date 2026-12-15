@@ -324,6 +324,24 @@ emplacements restent virtuels. Les gestes sont notés dans `resume.json`
 | `tapis/came.py` | liaison série, came simulée, gestes (`preparer`, `aspirer`, `pris`, `lacher`, `basculer`, `fin`), réglages |
 | `config/came.json` | angles des positions, vitesse du servo, temps de prise et de lâcher |
 | `scripts/tester_came.py` | test de la came sur la table, réglage des angles |
+| `arduino/came/cablage_came.png` (`.svg`) | schéma de câblage |
+
+Câblage (schéma : `arduino/came/cablage_came.png`), carte = Arduino Nano
+alimenté par son seul câble USB (rien sur VIN ni 5V) :
+
+| Point | Fils qui s'y rejoignent |
+|---|---|
+| 24 V | pris sur les WAGO + et − de la base, après le BAU, vers l'entrée du convertisseur 24 → 12 V |
+| +12 V | sortie + du convertisseur, + de toutes les pompes, entrée + de l'abaisseur du servo, diode 1N4007 côté bague |
+| masse | sortie − du convertisseur, entrée − de l'abaisseur, source du MOSFET (patte de droite), GND du Nano, 10 kΩ |
+| − des pompes | − de toutes les pompes, drain du MOSFET (patte du milieu), diode côté sans bague |
+| D5 du Nano | 220 Ω puis grille du MOSFET IRFZ44N (patte de gauche) ; 10 kΩ entre la grille et la masse |
+| D9 du Nano | fil signal (blanc) du servo |
+| abaisseur réglé à 6,0 V | sortie + sur le fil rouge du servo, sortie − sur le fil noir |
+
+L'IRFZ44N n'est pas un MOSFET « niveau logique » : commandé en 5 V, il suffit
+pour 1 à 1,5 A de pompes, à vérifier (moins de 0,5 V entre drain et source,
+pompes en marche ; sinon un deuxième en parallèle).
 
 ## Calibrer un nouveau robot en une commande
 
