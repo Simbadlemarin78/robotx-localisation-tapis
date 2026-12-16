@@ -1,27 +1,27 @@
 {
   "_commentaire": "Vraie partie de ramassage (jeu/ramassage.py) : « python3 -m scripts.piloter --ramassage --came ». Le robot prend de vraies pierres avec la came et les pose dans les zones de mur de notre château, dans l'ordre du plan, puis rentre dans la salle du trône. Dimensions en mm, repère du robot : X vers l'avant, Y vers la gauche. Une clé absente reprend la valeur par défaut de jeu/ramassage.py. ATTENTION : l'installation sur le Pi ne remplace jamais un fichier de config/ déjà présent ; après la première installation, changer aussi ce fichier sur le Pi.",
   "robot": {
-    "_source": "PROVISOIRE (15/12/2026) : encombrement de la base du 14/12 sans la came (roues comprises), estimé par Claude (roues à 203 x 224 mm entre centres, roues de 65 mm), à mesurer par Jean.",
+    "_source": "Largeur mesurée par Jean le 16/12/2026 : 250 mm entre les faces extérieures des roues. Longueur PROVISOIRE (estimée par Claude, pas mesurée).",
     "long_mm": 280,
-    "larg_mm": 280
+    "larg_mm": 250
   },
   "came": {
-    "_source": "PROVISOIRE (15/12/2026) : came fixée sur le flanc gauche pour les essais (Jean) ; distances estimées par Claude, à mesurer par Jean à la règle, came en position de prise.",
+    "_source": "Came fixée sur le flanc gauche pour les essais (Jean, 15/12/2026). Mesures de Jean à la règle le 16/12/2026, came à 225° : robot de 250 mm entre les faces extérieures des roues, bout des ventouses à 60 mm de la face extérieure des roues gauches (ventouses souples : 57-58 mm suffisent), milieu des ventouses à 82 mm du milieu des roues gauches, vers l'arrière (sens lu sur les photos de Jean, à confirmer).",
     "cote": "gauche",
     "_cote": "gauche, droite ou avant : où la came est vissée sur le robot. Rien n'est retourné pour le bleu.",
-    "face_ventouses_mm": 160,
+    "face_ventouses_mm": 185,
     "_face_ventouses_mm": "Distance entre le centre du robot (milieu entre les 4 roues) et le bout des ventouses au repos, perpendiculairement au flanc de la came.",
-    "decalage_mm": 0,
+    "decalage_mm": -82,
     "_decalage_mm": "Milieu des ventouses par rapport au centre du robot, le long du flanc : devant (+) ou derrière (-). Came à l'avant : à gauche (+) ou à droite (-).",
-    "enfoncement_mm": 8,
+    "enfoncement_mm": 5,
     "_enfoncement_mm": "Le robot va ça plus près de la pile : les ventouses s'écrasent un peu contre les pierres (sinon, à 5 mm d'erreur de position près, elles peuvent ne pas toucher).",
     "pierres": 3
   },
-  "_plan": "Une ligne par tour : [carrière, zone de mur]. Écrit pour le JAUNE : pour le bleu, les carrières sont retournées par symétrie (bord_bas_750 devient bord_bas_2250) et les zones sont celles du château bleu. Carrières : bord_bas_750, bord_bas_1250, bord_bas_1750, bord_bas_2250, bord_haut_750, bord_haut_1250, bord_haut_1750, bord_haut_2250, centre_bas, centre_haut. Zones de mur : B1, B2 (murs du fond), D1, D2 (murs en diagonale), P (porte). Les murs du fond d'abord : un mur posé ferme l'accès à ses voisins.",
+  "_plan": "Une ligne par tour : [carrière, zone de mur]. Écrit pour le JAUNE : pour le bleu, les carrières sont retournées par symétrie (bord_bas_750 devient bord_bas_2250) et les zones sont celles du château bleu. Carrières : bord_bas_750, bord_bas_1250, bord_bas_1750, bord_bas_2250, bord_haut_750, bord_haut_1250, bord_haut_1750, bord_haut_2250, centre_bas, centre_haut. Zones de mur : B1, B2 (murs du fond), D1, D2 (murs en diagonale), P (porte). Les murs du fond d'abord : un mur posé ferme l'accès à ses voisins. 16/12/2026 : avec la came 82 mm en arrière du centre du robot, bord_haut_1250 (jaune) et bord_bas_1250 (bleu, retournée en bord_bas_1750) ne se prennent plus sans heurter la pile du centre voisine : ce plan passe pour les deux couleurs (simulation : 42 points en 48 s jaune, 52 s bleu).",
   "plan": [
     ["bord_bas_750", "B1"],
     ["bord_haut_750", "B2"],
-    ["bord_bas_1250", "D1"],
-    ["bord_haut_1250", "D2"]
+    ["centre_bas", "D1"],
+    ["centre_haut", "D2"]
   ]
 }

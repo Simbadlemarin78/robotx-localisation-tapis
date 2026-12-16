@@ -386,8 +386,10 @@ Carrières : `bord_bas_750`, `bord_bas_1250`, `bord_bas_1750`, `bord_bas_2250`,
 `bord_haut_750` … `bord_haut_2250`, `centre_bas`, `centre_haut`. Zones de mur :
 `B1`, `B2` (murs du fond), `D1`, `D2` (en diagonale), `P` (porte). La pile
 entière (3 pierres couchées) posée dans une zone de mur fait un mur : 8 points.
-Plan par défaut : B1, B2, D1, D2 avec les 4 carrières du bord les plus proches,
-42 points avec le retour, 55 s en simulation à 250 mm/s.
+Plan par défaut : B1 et B2 avec les carrières du bord à 750, D1 et D2 avec les
+carrières du centre (16/12/2026 : avec la came 82 mm en arrière du centre du
+robot, `bord_haut_1250` en jaune et `bord_bas_1250` en bleu heurteraient la pile
+du centre voisine), 42 points avec le retour, 48 à 52 s en simulation à 250 mm/s.
 
 Ce que fait le robot, pour chaque pile : la came va en position de prise
 (225°, ventouses verticales) en route ; le robot arrive en crabe, flanc de la

@@ -57,20 +57,23 @@ COTES_CAME = {
 }
 
 RAMASSAGE_DEFAUT = {
-    "robot": {"long_mm": 280.0, "larg_mm": 280.0},
+    "robot": {"long_mm": 280.0, "larg_mm": 250.0},     # largeur mesurée par Jean le 16/12/2026
     "came": {
         "cote": "gauche",
-        "face_ventouses_mm": 160.0,     # du centre du robot à la face des ventouses (au repos), came en prise
-        "decalage_mm": 0.0,             # milieu des ventouses : devant (+) ou derrière (-) le centre (gauche/droite) ;
+        "face_ventouses_mm": 185.0,     # du centre du robot à la face des ventouses (au repos), came en prise
+                                        # (16/12/2026 : 250 / 2 + 60 mm mesurés par Jean)
+        "decalage_mm": -82.0,           # milieu des ventouses : devant (+) ou derrière (-) le centre (gauche/droite) ;
                                         # à gauche (+) ou à droite (-) du centre (came à l'avant)
-        "enfoncement_mm": 8.0,          # le robot s'approche de ça en plus : les ventouses s'écrasent contre la pile
+        "enfoncement_mm": 5.0,          # le robot s'approche de ça en plus : les ventouses s'écrasent contre la pile
         "pierres": 3,                   # pierres prises d'un coup (la pile entière d'une carrière)
     },
     "plan": [
         ["bord_bas_750", "B1"],
         ["bord_haut_750", "B2"],
-        ["bord_bas_1250", "D1"],
-        ["bord_haut_1250", "D2"],
+        # 16/12/2026 : avec la came 82 mm en arrière du centre, bord_haut_1250 (jaune) et bord_bas_1750
+        # (bleu) ne se prennent plus sans heurter la pile du centre voisine : les piles du centre à la place.
+        ["centre_bas", "D1"],
+        ["centre_haut", "D2"],
     ],
 }
 

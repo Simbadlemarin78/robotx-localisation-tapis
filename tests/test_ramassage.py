@@ -127,7 +127,7 @@ def test_vraie_pose_attend_la_came():
 
 def test_plus_le_temps_rentre_quand_meme():
     """Trop lent pour tout le plan : le robot garde les murs faits et rentre avant la fin (10 points)."""
-    p, cond = partie_ramassage(vitesse=100.0)
+    p, cond = partie_ramassage(vitesse=80.0)
     s = p.score_final
     assert s["retour"] == 10 and 2 <= len(s["zones"]) < 4 and p.t_fin <= 100.0
 
