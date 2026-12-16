@@ -410,6 +410,22 @@ redescend avant de lâcher dans `config/came.json` (`angles_deg.pose`). Après
 la première installation, `config/ramassage.json` n'est plus remplacé sur le
 Pi : le modifier aussi là-bas.
 
+Déblocage (16/12/2026, `tapis/deblocage.py`, toujours actif avec
+`--ramassage`, `--deblocage` pour un match, `--sans-deblocage` pour l'enlever) :
+le matin du 16/12, le robot restait coincé 20 à 40 s dans les mouvements où
+deux roues seulement tournent (crabe + rotation qui le fait pivoter autour de
+son avant : les deux roues arrière seules ; diagonale avant droite : avant
+gauche et arrière droite seules), la roue arrière droite touchant à peine le
+tapis. Si les caméras le voient faire moins du quart de ce que la consigne
+demande pendant une seconde, il ne garde qu'une composante de la consigne
+(tourner sur place, avancer, ou crabe : les quatre roues travaillent) pendant
+1,5 s au plus ou jusqu'à ce qu'il ait bougé de 3 cm ou tourné de 10°, puis le
+suivi de chemin reprend ; si ça n'a rien donné, le déblocage suivant essaie
+une autre composante. Rien à moins de 8 cm du bout du chemin (ventouses contre
+la pile). Le terminal et `partie.json` notent chaque déblocage, `resume.json`
+les compte. Rejoué sur les journaux : détecté 1,5 s après le début du blocage
+à 12h16, aucun déclenchement quand le robot roule bien.
+
 ## Calibrer un nouveau robot en une commande
 
 Robot posé au centre de la table (1500, 1000), avant vers le côté bleu, à 10 cm et 10° près, 60 cm libres devant et 50 cm libres sur sa gauche, main sur l'interrupteur des moteurs. Sur le Pi :

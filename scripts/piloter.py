@@ -109,6 +109,7 @@ from tapis import parametres as P
 from tapis.affichage import carte_couleur, points_inliers_camera
 from tapis.carte import charger_carte_grille, charger_gris
 from tapis.config_cameras import charger_cameras
+from tapis.deblocage import Deblocage
 from tapis.essais import calibration_utilisee, choisir_dossier, ecrire_json, infos_essai, mode_essai
 from tapis.fusion import composer, ecart_poses, fusionner, inverser
 from tapis.kalman import FiltreKalman, bruit_mesure
@@ -250,6 +251,9 @@ class Pilote:
         # commande suit (sans partie : une cible à la fois, en ligne droite, avec self.controleur).
         self.conduite = ConduiteChemin(v_max=args.vmax, a_max=args.accel, a_freinage=freinage)
         self.perdu = False             # le robot ne sait plus où il est : il se recentre
+        # Robot qui ne bouge plus alors que la consigne le fait rouler (16/12/2026 : coincé dans les
+        # mouvements à deux roues) : il essaie une seule composante de la consigne (tapis/deblocage.py).
+        self.deblocage = Deblocage() if getattr(args, "deblocage", False) else None
         self.recalages_vus = 0
         self.depart = tuple(args.depart) if args.depart else None
         self.localisabilite, self.png_localisabilite = None, None
@@ -434,6 +438,8 @@ class Pilote:
                     initialise = False          # l'estimation repart de cette pose
                     info["recalage"] = True
                     accepte = True
+                    if self.deblocage is not None:
+                        self.deblocage.reinitialiser()      # la pose a sauté : on ne compare plus rien
                 if accepte:
                     # Confiance dans cette pose : moins en roulant (vibrations),
                     # moins avec une seule caméra ou deux caméras en désaccord.
@@ -442,6 +448,8 @@ class Pilote:
                         info["kalman"] = self.estimateur.corriger(t_ref, pose, R)
                     else:
                         self.estimateur.initialiser(t_ref, pose, R)
+                    if self.deblocage is not None:
+                        self.deblocage.mesure(t_ref, pose)
                     with self.verrou:
                         self.estime = [0.0, 0.0]
                         self.instants_mesure = (self.instants_mesure + [t_ref])[-30:]
@@ -668,13 +676,35 @@ class Pilote:
         commande, etat = self.conduite.consigne(pose, dt, t)
         if etat == "en_route":
             self.statut = "en route" if fraiche else f"en route à l'estime ({estime[0]:.0f} mm)"
+            if self.deblocage is not None:
+                commande = self.debloquer(pose, t, commande)
             return self.envoyer_garde(pose, commande)
+        if self.deblocage is not None:
+            self.deblocage.reinitialiser()
         if etat is not None:
             # Un geste est en cours, le robot attend la suite de son chemin, ou il est arrivé : à l'arrêt.
             self.robot.arreter()
             if etat == "arrive":
                 self.statut = "arrivé" + ("" if fraiche else " (position tenue à l'estime)")
         return (0.0, 0.0, 0.0)
+
+    def debloquer(self, pose, t, commande):
+        """--deblocage : la consigne à envoyer, une seule de ses composantes si le robot est bloqué
+        (tapis/deblocage.py). Le statut le dit (« en route (déblocage : ...) ») et la partie le note."""
+        pts = self.conduite.reste(pose)
+        reste = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+        commande, note = self.deblocage.filtrer(t, commande, reste)
+        if note:
+            # Note de la partie (affichée et gardée dans partie.json) ; sans verrou : la partie peut le
+            # tenir longtemps pendant un calcul de chemin, la boucle de commande ne doit pas attendre.
+            if self.partie is not None and hasattr(self.partie, "note"):
+                self.partie.note(note)
+            else:
+                print(note, flush=True)
+        mode = self.deblocage.mode()
+        if mode:
+            self.statut += f" (déblocage : {mode})"
+        return commande
 
     def envoyer_garde(self, pose, commande, hors_chemin=False):
         """Envoie la consigne à l'Arduino, sauf si la partie simulée la refuse
@@ -987,6 +1017,8 @@ def resumer(pilote, journal_cameras=None):
     coupures = {"base": getattr(base, "coupures", None), "came": getattr(liaison_came, "coupures", None)}
     if any(coupures.values()):
         r["coupures_usb"] = coupures
+    if getattr(pilote, "deblocage", None) is not None:
+        r["deblocages"] = pilote.deblocage.bilan()             # --deblocage : déclenchés, réussis
     if pilote.args.simulation:
         r["decalage_sim_s"] = round(getattr(pilote, "decalage_sim", 0.0), 2)   # voir POSE_ATTENDUE_PI_S
     return r
@@ -1184,7 +1216,15 @@ def main():
     ap.add_argument("--decalage-came", type=float, default=None, metavar="MM",
                     help="--ramassage : milieu des ventouses devant (+) ou derrière (-) le centre du robot, à la "
                          "place de celui de config/ramassage.json")
+    ap.add_argument("--deblocage", dest="deblocage", action="store_true", default=None,
+                    help="robot qui ne bouge plus alors que la consigne le fait rouler (mouvements à deux roues, "
+                         "16/12/2026) : il essaie une seule composante de la consigne, tourner, avancer ou crabe "
+                         "(tapis/deblocage.py). Toujours avec --ramassage, sauf --sans-deblocage")
+    ap.add_argument("--sans-deblocage", dest="deblocage", action="store_false",
+                    help="pas de déblocage, même avec --ramassage")
     args = ap.parse_args()
+    if args.deblocage is None:
+        args.deblocage = args.ramassage is not None
     if (args.essai_prise or args.ramassage is not None) and not args.jeu:
         args.jeu = "jaune"
     if args.ramassage is not None and args.essai_prise:
