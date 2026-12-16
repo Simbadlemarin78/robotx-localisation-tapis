@@ -112,18 +112,31 @@ class LiaisonCame:
     sinon le port est ouvert ici (python3-serial).
     `course_deg` : vrais degrés que fait le servo sur toute sa course (180 ou
     270). Angles et vitesses sont donnés et rendus ici en vrais degrés ; la
-    carte reçoit la place sur la course, de 0 à 180."""
+    carte reçoit la place sur la course, de 0 à 180.
+
+    Si l'USB saute (16/12/2026 : surcharge des ports USB du Pi quand les
+    pompes tournent), le port est rouvert toutes les `rebrancher_s` secondes
+    (`ouvrir` : fonction qui l'ouvre ; par défaut, quand `serie` n'est pas
+    donné). Quand la carte a redit PRET, le dernier angle et la dernière
+    vitesse demandés lui sont redonnés ; les pompes, non (ce sont elles qui
+    ont pu faire sauter l'USB, et la pile est de toute façon tombée)."""
 
     nom = "carte de la came"
 
     def __init__(self, port=None, debit=115200, serie=None, signe_de_vie_s=0.25, attente_pret_s=4.0,
-                 course_deg=180.0):
+                 course_deg=180.0, ouvrir=None, rebrancher_s=0.5):
         self.course_deg = float(course_deg)
-        if serie is None:
+        if ouvrir is None and serie is None:
             import serial                # importé ici : la simulation n'en a pas besoin
-            serie = serial.Serial(port, debit, timeout=0.1)
+            ouvrir = lambda: serial.Serial(port, debit, timeout=0.1)  # noqa: E731
+        if serie is None:
+            serie = ouvrir()
         self.port = port
         self.serie = serie
+        self._ouvrir, self.rebrancher_s = ouvrir, rebrancher_s
+        self.verrou_liaison = threading.Lock()
+        self.coupures = 0
+        self._derniers = {}              # dernier ordre « A » (angle) et « M » (vitesse), redonnés après une coupure
         self.verrou = threading.Lock()
         self.messages = deque(maxlen=50)
         self._etat, self.t_etat = None, None
@@ -138,11 +151,16 @@ class LiaisonCame:
 
     def _lire(self):
         while self.en_marche:
+            serie = self.serie
+            if serie is None:            # coupure : _rebrancher rouvre le port
+                time.sleep(0.05)
+                continue
             try:
-                ligne = self.serie.readline()
-            except Exception as e:      # câble débranché
-                self.messages.append(f"liaison perdue : {e}")
-                return
+                ligne = serie.readline()
+            except Exception as e:      # câble débranché, USB coupé
+                if not self._perdue(serie, e):
+                    return
+                continue
             ligne = (ligne.decode(errors="ignore") if isinstance(ligne, bytes) else ligne).strip()
             if not ligne:
                 continue
@@ -154,6 +172,9 @@ class LiaisonCame:
             if ligne.startswith("PRET"):
                 if ligne.split()[1:2] == ["came"]:
                     self.pret.set()
+                    if self.coupures:    # la carte a redémarré après une coupure : on lui redonne sa position
+                        for ordre in list(self._derniers.values()):
+                            self._ecrire(ordre)
                 else:
                     self.messages.append(f"ce port n'est pas la carte de la came : « {ligne} »")
             self.messages.append(ligne)
@@ -163,12 +184,54 @@ class LiaisonCame:
             self._ecrire("?")
             time.sleep(self.signe_de_vie_s)
 
+    def _perdue(self, serie, erreur):
+        """L'USB a sauté. True : le port sera rouvert ; False : impossible (pas de fonction `ouvrir`)."""
+        if self._ouvrir is None:
+            self.messages.append(f"liaison perdue : {erreur}")
+            return False
+        with self.verrou_liaison:
+            if self.serie is not serie:          # déjà vu par l'autre fil
+                return True
+            self.serie = None
+            self.coupures += 1
+            self.pret.clear()
+        message = f"liaison perdue ({erreur}) : je rouvre {self.port}"
+        self.messages.append(message)
+        print("Came :", message, flush=True)
+        try:
+            serie.close()
+        except Exception:
+            pass
+        threading.Thread(target=self._rebrancher, daemon=True).start()
+        return True
+
+    def _rebrancher(self):
+        while self.en_marche:
+            time.sleep(self.rebrancher_s)
+            try:
+                serie = self._ouvrir()
+            except Exception:
+                continue                         # la carte n'est pas encore revenue
+            with self.verrou_liaison:
+                self.serie = serie
+            message = f"liaison rétablie sur {self.port} (coupure n° {self.coupures})"
+            self.messages.append(message)
+            print("Came :", message, flush=True)
+            return
+
     def _ecrire(self, texte):
+        if texte[:2] in ("A ", "M "):
+            self._derniers[texte[0]] = texte
+        serie = self.serie
+        if serie is None:
+            return
         try:
             with self.verrou:
-                self.serie.write((texte + "\n").encode())
+                serie.write((texte + "\n").encode())
         except Exception as e:
             self.messages.append(f"écriture impossible : {e}")
+            if self._ouvrir is not None:
+                self._perdue(serie, e)
 
     def pompes(self, oui):
         self._ecrire("P 1" if oui else "P 0")

@@ -979,6 +979,14 @@ def resumer(pilote, journal_cameras=None):
     r["corrections_roues"] = getattr(pilote, "corrections_roues", None)
     if getattr(pilote, "came", None) is not None:
         r["gestes_came"] = pilote.gestes          # [instant depuis le lancement (s), geste]
+    # Coupures de l'USB pendant l'essai (le programme rouvre la liaison, voir LiaisonArduino) :
+    # 16/12/2026, les pompes de la came faisaient sauter les ports USB du Pi.
+    robot = getattr(pilote, "robot", None)
+    base = getattr(robot, "robot", robot)                         # sous RouesCorrigees
+    liaison_came = getattr(getattr(pilote, "came", None), "liaison", None)
+    coupures = {"base": getattr(base, "coupures", None), "came": getattr(liaison_came, "coupures", None)}
+    if any(coupures.values()):
+        r["coupures_usb"] = coupures
     if pilote.args.simulation:
         r["decalage_sim_s"] = round(getattr(pilote, "decalage_sim", 0.0), 2)   # voir POSE_ATTENDUE_PI_S
     return r

@@ -743,29 +743,49 @@ def reglages_pret(ligne):
 
 
 class LiaisonArduino:
-    """Liaison USB série avec arduino/base_pilotee/base_pilotee.ino."""
+    """Liaison USB série avec arduino/base_pilotee/base_pilotee.ino.
 
-    def __init__(self, port="/dev/ttyACM0", debit=115200):
-        import serial    # python3-serial (apt) ; importé ici pour que la simulation n'en ait pas besoin
-        self.serie = serial.Serial(port, debit, timeout=0.1)
+    Si l'USB saute, le programme ne s'arrête pas (16/12/2026 : les ports USB
+    du Pi ont coupé deux fois quand les pompes de la came tournaient, et
+    piloter.py s'arrêtait sur « write failed: [Errno 5] Input/output error ») :
+    les ordres sont ignorés pendant la coupure (la carte, qui redémarre, est
+    à l'arrêt), le port est rouvert toutes les `rebrancher_s` secondes, et
+    les ordres reprennent dès que la carte a redit PRET (au plus tard
+    `attente_pret_s` après la reprise, pour un programme qui ne le dit pas).
+    `ouvrir` : fonction qui ouvre le port (essais sans matériel)."""
+
+    def __init__(self, port="/dev/ttyACM0", debit=115200, ouvrir=None, rebrancher_s=0.5, attente_pret_s=4.0):
+        if ouvrir is None:
+            import serial    # python3-serial (apt) ; importé ici pour que la simulation n'en ait pas besoin
+            ouvrir = lambda: serial.Serial(port, debit, timeout=0.1)  # noqa: E731
+        self.port, self._ouvrir = port, ouvrir
+        self.rebrancher_s, self.attente_pret_s = rebrancher_s, attente_pret_s
+        self.serie = ouvrir()
         self.verrou = threading.Lock()
+        self.verrou_liaison = threading.Lock()
         self.vitesse = (0.0, 0.0, 0.0)
         self.t_vitesse = None
         self.messages = deque(maxlen=50)
         self.reglages = None           # annoncés dans le message PRET ; None : pas de PRET reçu
         self.pret = threading.Event()
+        self.coupures = 0              # coupures de l'USB pendant ce lancement
+        self.t_reprise = None          # instant (monotonic) où le port a été rouvert après la dernière coupure
         threading.Thread(target=self._lire, daemon=True).start()
         # L'ouverture du port redémarre l'Uno : on attend son message de démarrage.
-        if not self.pret.wait(timeout=4.0):
+        if not self.pret.wait(timeout=attente_pret_s):
             self.messages.append("pas de message PRET de l'Arduino (programme base_pilotee téléversé ?)")
 
     def _lire(self):
         while True:
+            serie = self.serie
+            if serie is None:          # coupure : _rebrancher rouvre le port
+                time.sleep(0.05)
+                continue
             try:
-                ligne = self.serie.readline().decode(errors="ignore").strip()
-            except Exception as e:      # câble débranché
-                self.messages.append(f"liaison perdue : {e}")
-                return
+                ligne = serie.readline().decode(errors="ignore").strip()
+            except Exception as e:      # câble débranché, USB coupé
+                self._perdue(serie, e)
+                continue
             if not ligne:
                 continue
             if ligne.startswith("Q "):
@@ -782,14 +802,64 @@ class LiaisonArduino:
                     self.pret.set()
                 self.messages.append(ligne)
 
+    def _perdue(self, serie, erreur):
+        """L'USB a sauté : on lâche le port et on le rouvre à part."""
+        with self.verrou_liaison:
+            if self.serie is not serie:         # déjà vu par l'autre fil (lecture ou écriture)
+                return
+            self.serie = None
+            self.coupures += 1
+            self.pret.clear()
+        with self.verrou:
+            self.vitesse, self.t_vitesse = (0.0, 0.0, 0.0), None
+        message = (f"liaison perdue ({erreur}) : je rouvre {self.port}. Coupure de l'USB du Pi ? "
+                   "(dmesg : « over-current ») ")
+        self.messages.append(message)
+        print("Arduino :", message, flush=True)
+        try:
+            serie.close()
+        except Exception:
+            pass
+        threading.Thread(target=self._rebrancher, daemon=True).start()
+
+    def _rebrancher(self):
+        while True:
+            time.sleep(self.rebrancher_s)
+            try:
+                serie = self._ouvrir()
+            except Exception:
+                continue                        # la carte n'est pas encore revenue
+            with self.verrou_liaison:
+                self.t_reprise = time.monotonic()
+                self.serie = serie
+            message = f"liaison rétablie sur {self.port} (coupure n° {self.coupures})"
+            self.messages.append(message)
+            print("Arduino :", message, flush=True)
+            return
+
+    def _ecrire(self, octets):
+        """Écrit un ordre ; False s'il n'est pas parti (coupure, ou carte qui redémarre)."""
+        serie = self.serie
+        if serie is None:
+            return False
+        if (self.t_reprise is not None and not self.pret.is_set()
+                and time.monotonic() - self.t_reprise < self.attente_pret_s):
+            return False                        # la carte redémarre : on attend son PRET
+        try:
+            serie.write(octets)
+            return True
+        except Exception as e:
+            self._perdue(serie, e)
+            return False
+
     def envoyer(self, vx, vy, w):
-        self.serie.write(f"V {int(round(vx))} {int(round(vy))} {int(round(w * 1000))}\n".encode())
+        return self._ecrire(f"V {int(round(vx))} {int(round(vy))} {int(round(w * 1000))}\n".encode())
 
     def arreter(self):
-        self.serie.write(b"S\n")
+        return self._ecrire(b"S\n")
 
     def couper(self):
-        self.serie.write(b"O\n")
+        return self._ecrire(b"O\n")
 
     def vitesse_reelle(self):
         with self.verrou:
